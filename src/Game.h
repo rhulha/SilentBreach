@@ -2,6 +2,7 @@
 #include "Renderer.h"
 #include "Camera.h"
 #include "Input.h"
+#include "ScreenCapture.h"
 #include <directxmath.h>
 
 using namespace DirectX;
@@ -32,6 +33,7 @@ private:
 
     Renderer& renderer;
     Camera camera;
+    ScreenCapture screenCapture;
     RoomFace faces[6];
 
     enum TextureType { FLOOR, CEILING, WALL1, WALL2, WALL3, WALL4 };

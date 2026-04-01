@@ -10,7 +10,7 @@ public:
     void update(float dt);
     void setAspectRatio(float ar) { aspectRatio = ar; }
 
-    void move(float forward, float right);
+    void move(float forward, float right, float dt);
     void rotate(float pitchDelta, float yawDelta);
 
     XMMATRIX getViewMatrix() const;
@@ -18,8 +18,8 @@ public:
     XMVECTOR getPosition() const { return position; }
 
 private:
-    XMVECTOR position = XMVectorSet(5.0f, 2.0f, 5.0f, 1.0f);
-    float pitch = 0.0f, yaw = 0.0f;
+    XMVECTOR position = XMVectorSet(0.0f, 1.5f, -3.0f, 1.0f);
+    float pitch = 0.0f, yaw = XM_PIDIV2;
     float speed = 5.0f;
     float sensitivity = 0.002f;
     float aspectRatio = 16.0f / 9.0f;

@@ -12,6 +12,7 @@ Game::Game(Renderer& r) : renderer(r) {
     GameLogToFile("Game constructor: start");
     camera.setAspectRatio(16.0f / 9.0f);
     GameLogToFile("Game constructor: camera ready");
+
     createRoom();
     GameLogToFile("Game constructor: room created");
     renderer.finishInitialization();
@@ -21,7 +22,7 @@ Game::Game(Renderer& r) : renderer(r) {
 Game::~Game() {
 }
 
-void Game::update(float, const Input& input) {
+void Game::update(float dt, const Input& input) {
     GameLogToFile("update: start");
     float forward = 0, right = 0;
     if (input.isKeyPressed('W')) forward += 1;
@@ -29,8 +30,10 @@ void Game::update(float, const Input& input) {
     if (input.isKeyPressed('A')) right -= 1;
     if (input.isKeyPressed('D')) right += 1;
 
-    camera.move(forward, right);
+    camera.move(forward, right, dt);
     camera.rotate((float)input.getMouseDeltaY(), (float)input.getMouseDeltaX());
+
+    screenCapture.update(dt);
     GameLogToFile("update: done");
 }
 
@@ -52,6 +55,12 @@ void Game::render() {
             renderer.drawIndexed(faces[i].vertexBuffer, faces[i].indexBuffer,
                                 faces[i].indexCount, faces[i].textureSRV);
         }
+    }
+
+    std::string captureFilename;
+    if (screenCapture.takePendingCapture(captureFilename)) {
+        GameLogToFile("render: capturing frame");
+        renderer.captureCurrentFrame(captureFilename);
     }
 
     GameLogToFile("render: endFrame");

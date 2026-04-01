@@ -5,12 +5,12 @@ Camera::Camera() = default;
 void Camera::update(float) {
 }
 
-void Camera::move(float forward, float right) {
+void Camera::move(float forward, float right, float dt) {
     XMVECTOR facing = XMVectorSet(cosf(yaw), 0.0f, sinf(yaw), 0.0f);
     XMVECTOR sideways = XMVectorSet(-sinf(yaw), 0.0f, cosf(yaw), 0.0f);
 
-    position += facing * forward * speed * 0.016f;
-    position += sideways * right * speed * 0.016f;
+    position += facing * forward * speed * dt;
+    position += sideways * right * speed * dt;
 }
 
 void Camera::rotate(float pitchDelta, float yawDelta) {

@@ -4,6 +4,7 @@
 #include <directxmath.h>
 #include <wrl/client.h>
 #include <vector>
+#include <string>
 #include <cstdint>
 
 using Microsoft::WRL::ComPtr;
@@ -38,6 +39,7 @@ public:
 
     D3D12_GPU_DESCRIPTOR_HANDLE createTextureSRV(ID3D12Resource* texture);
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
+    void captureCurrentFrame(const std::string& filename);
 
     void drawIndexed(
         ID3D12Resource* vertexBuffer,
@@ -47,6 +49,17 @@ public:
     );
 
 private:
+    struct PendingCapture {
+        ComPtr<ID3D12Resource> readbackBuffer;
+        std::string filename;
+        UINT rowPitch = 0;
+        UINT width = 0;
+        UINT height = 0;
+    };
+
+    ComPtr<ID3D12Resource> createBuffer(const void* data, size_t size, D3D12_RESOURCE_STATES finalState);
+    void flushPendingCaptures();
+    static void saveReadbackAsBmp(const PendingCapture& capture, const void* pixelData);
     void createDevice();
     void createSwapChain(HWND hwnd);
     void createRenderTargets();
@@ -72,10 +85,12 @@ private:
 
     ComPtr<ID3D12Fence> fence;
     uint64_t fenceValue = 0;
+    std::vector<ComPtr<ID3D12Resource>> uploadBuffers;
+    std::vector<PendingCapture> pendingCaptures;
 
     int width, height;
     int frameIndex = 0;
     uint32_t rtvDescriptorSize = 0;
     uint32_t srvDescriptorSize = 0;
-    uint32_t nextSrvIndex = 0;
+    uint32_t nextSrvIndex = 1;
 };

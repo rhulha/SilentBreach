@@ -110,8 +110,25 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
                 g_debugLog << "Frame " << frameCount << ": processMessages..." << std::endl << std::flush;
             }
 
-            if (!window.processMessages()) {
-                g_debugLog << "processMessages returned false at frame " << frameCount << std::endl << std::flush;
+            bool shouldExit = false;
+            MSG msg = {};
+            while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                if (msg.message == WM_QUIT) {
+                    g_debugLog << "WM_QUIT received at frame " << frameCount << std::endl << std::flush;
+                    shouldExit = true;
+                    break;
+                }
+
+                if (msg.message == WM_INPUT) {
+                    input.processRawInput(msg.lParam);
+                    continue;
+                }
+
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+
+            if (shouldExit) {
                 break;
             }
 
@@ -122,16 +139,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             auto now = std::chrono::high_resolution_clock::now();
             float dt = std::chrono::duration<float>(now - lastTime).count();
             lastTime = now;
-
-            MSG msg = {};
-            while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                if (msg.message == WM_INPUT) {
-                    input.processRawInput(msg.lParam);
-                } else {
-                    TranslateMessage(&msg);
-                    DispatchMessage(&msg);
-                }
-            }
 
             try {
                 game.update(dt, input);

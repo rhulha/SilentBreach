@@ -4,6 +4,7 @@
 #include <cstring>
 #include <windows.h>
 #include <fstream>
+#include <algorithm>
 
 inline void LogToFile(const char* msg) {
     std::ofstream log("DirectXFPS_renderer.log", std::ios::app);
@@ -195,29 +196,37 @@ void Renderer::createCommandList() {
     srvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     LogToFile("createCommandList: SRV descriptor size obtained");
 
-    // TODO: Create constant buffer
-    //D3D12_RESOURCE_DESC cbDesc = {};
-    //cbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    //cbDesc.Width = ((sizeof(ConstantBuffer) + 255) / 256) * 256;
-    //cbDesc.Height = 1;
-    //cbDesc.DepthOrArraySize = 1;
-    //cbDesc.MipLevels = 1;
-    //cbDesc.Format = DXGI_FORMAT_UNKNOWN;
-    //cbDesc.SampleDesc.Count = 1;
-    //
-    //D3D12_HEAP_PROPERTIES heapProps = {D3D12_HEAP_TYPE_UPLOAD};
-    //hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &cbDesc,
-    //                                D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&constantBuffer));
-    //
-    //D3D12_CONSTANT_BUFFER_VIEW_DESC cbvDesc = {};
-    //cbvDesc.BufferLocation = constantBuffer->GetGPUVirtualAddress();
-    //cbvDesc.SizeInBytes = cbDesc.Width;
-    //
-    //D3D12_CPU_DESCRIPTOR_HANDLE srvCpuHandle = srvHeap->GetCPUDescriptorHandleForHeapStart();
-    //device->CreateConstantBufferView(&cbvDesc, srvCpuHandle);
-    //nextSrvIndex = 1;
+    D3D12_RESOURCE_DESC cbDesc = {};
+    cbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    cbDesc.Width = (sizeof(ConstantBuffer) + 255) & ~255ull;
+    cbDesc.Height = 1;
+    cbDesc.DepthOrArraySize = 1;
+    cbDesc.MipLevels = 1;
+    cbDesc.Format = DXGI_FORMAT_UNKNOWN;
+    cbDesc.SampleDesc.Count = 1;
+    cbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
 
-    LogToFile("createCommandList: constant buffer creation skipped for testing");
+    D3D12_HEAP_PROPERTIES heapProps = {};
+    heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
+    heapProps.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    heapProps.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+    heapProps.CreationNodeMask = 1;
+    heapProps.VisibleNodeMask = 1;
+
+    hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &cbDesc,
+        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&constantBuffer));
+    if (FAILED(hr)) {
+        LogToFile("ERROR: CreateCommittedResource for constant buffer failed");
+        throw std::runtime_error("CreateCommittedResource for constant buffer failed");
+    }
+
+    D3D12_CONSTANT_BUFFER_VIEW_DESC cbvDesc = {};
+    cbvDesc.BufferLocation = constantBuffer->GetGPUVirtualAddress();
+    cbvDesc.SizeInBytes = static_cast<UINT>(cbDesc.Width);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE srvCpuHandle = srvHeap->GetCPUDescriptorHandleForHeapStart();
+    device->CreateConstantBufferView(&cbvDesc, srvCpuHandle);
+    LogToFile("createCommandList: constant buffer created");
     LogToFile("createCommandList: done");
 }
 
@@ -258,6 +267,7 @@ void Renderer::createRootSignature() {
     desc.pParameters = params;
     desc.NumStaticSamplers = 1;
     desc.pStaticSamplers = &sampler;
+    desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
     ComPtr<ID3DBlob> sigBlob, errorBlob;
     D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errorBlob);
@@ -328,13 +338,15 @@ void Renderer::createPipelineState() {
     psoDesc.NumRenderTargets = 1;
     psoDesc.SampleDesc.Count = 1;
     psoDesc.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+    psoDesc.SampleMask = UINT_MAX;
 
     psoDesc.DepthStencilState.DepthEnable = TRUE;
     psoDesc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
     psoDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
 
     psoDesc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    psoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_BACK;
+    psoDesc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    psoDesc.RasterizerState.DepthClipEnable = TRUE;
 
     psoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 
@@ -356,6 +368,8 @@ void Renderer::finishInitialization() {
         WaitForSingleObject(event, INFINITE);
         CloseHandle(event);
     }
+
+    uploadBuffers.clear();
 }
 
 void Renderer::beginFrame() {
@@ -396,13 +410,141 @@ void Renderer::clear(float r, float g, float b, float a) {
 }
 
 void Renderer::updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection) {
-    if (!constantBuffer) return;  // Temporary - constant buffer creation was skipped
+    if (!constantBuffer) return;
 
     ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection)};
     void* ptr;
     constantBuffer->Map(0, nullptr, &ptr);
     memcpy(ptr, &cb, sizeof(cb));
     constantBuffer->Unmap(0, nullptr);
+}
+
+void Renderer::captureCurrentFrame(const std::string& filename) {
+    D3D12_RESOURCE_DESC sourceDesc = renderTargets[frameIndex]->GetDesc();
+
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+    UINT numRows = 0;
+    UINT64 rowSize = 0;
+    UINT64 totalSize = 0;
+    device->GetCopyableFootprints(&sourceDesc, 0, 1, 0, &footprint, &numRows, &rowSize, &totalSize);
+
+    D3D12_RESOURCE_DESC readbackDesc = {};
+    readbackDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    readbackDesc.Width = totalSize;
+    readbackDesc.Height = 1;
+    readbackDesc.DepthOrArraySize = 1;
+    readbackDesc.MipLevels = 1;
+    readbackDesc.SampleDesc.Count = 1;
+    readbackDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    D3D12_HEAP_PROPERTIES readbackHeap = {};
+    readbackHeap.Type = D3D12_HEAP_TYPE_READBACK;
+    readbackHeap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
+    readbackHeap.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
+    readbackHeap.CreationNodeMask = 1;
+    readbackHeap.VisibleNodeMask = 1;
+
+    ComPtr<ID3D12Resource> readbackBuffer;
+    HRESULT hr = device->CreateCommittedResource(
+        &readbackHeap,
+        D3D12_HEAP_FLAG_NONE,
+        &readbackDesc,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        nullptr,
+        IID_PPV_ARGS(&readbackBuffer));
+    if (FAILED(hr)) {
+        throw std::runtime_error("Failed to create readback buffer");
+    }
+
+    D3D12_RESOURCE_BARRIER toCopy = {};
+    toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition.pResource = renderTargets[frameIndex].Get();
+    toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    commandList->ResourceBarrier(1, &toCopy);
+
+    D3D12_TEXTURE_COPY_LOCATION src = {};
+    src.pResource = renderTargets[frameIndex].Get();
+    src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    src.SubresourceIndex = 0;
+
+    D3D12_TEXTURE_COPY_LOCATION dst = {};
+    dst.pResource = readbackBuffer.Get();
+    dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    dst.PlacedFootprint = footprint;
+
+    commandList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+
+    D3D12_RESOURCE_BARRIER backToRenderTarget = {};
+    backToRenderTarget.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    backToRenderTarget.Transition.pResource = renderTargets[frameIndex].Get();
+    backToRenderTarget.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
+    backToRenderTarget.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    backToRenderTarget.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    commandList->ResourceBarrier(1, &backToRenderTarget);
+
+    pendingCaptures.push_back({readbackBuffer, filename, footprint.Footprint.RowPitch, static_cast<UINT>(sourceDesc.Width), sourceDesc.Height});
+}
+
+void Renderer::saveReadbackAsBmp(const PendingCapture& capture, const void* pixelData) {
+#pragma pack(push, 1)
+    struct BmpHeader {
+        uint16_t signature;
+        uint32_t fileSize;
+        uint32_t reserved;
+        uint32_t dataOffset;
+        uint32_t dibHeaderSize;
+        int32_t width;
+        int32_t height;
+        uint16_t planes;
+        uint16_t bitsPerPixel;
+        uint32_t compression;
+        uint32_t imageSize;
+        int32_t xPixelsPerMeter;
+        int32_t yPixelsPerMeter;
+        uint32_t colorsUsed;
+        uint32_t importantColors;
+    };
+#pragma pack(pop)
+
+    std::ofstream file(capture.filename, std::ios::binary);
+    if (!file.is_open()) {
+        return;
+    }
+
+    const uint32_t rowBytes = capture.width * 4;
+    const uint32_t imageSize = rowBytes * capture.height;
+    BmpHeader header = {};
+    header.signature = 0x4D42;
+    header.fileSize = sizeof(BmpHeader) + imageSize;
+    header.dataOffset = sizeof(BmpHeader);
+    header.dibHeaderSize = 40;
+    header.width = static_cast<int32_t>(capture.width);
+    header.height = -static_cast<int32_t>(capture.height);
+    header.planes = 1;
+    header.bitsPerPixel = 32;
+    header.imageSize = imageSize;
+
+    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+
+    const uint8_t* src = static_cast<const uint8_t*>(pixelData);
+    for (UINT y = 0; y < capture.height; ++y) {
+        file.write(reinterpret_cast<const char*>(src + y * capture.rowPitch), rowBytes);
+    }
+}
+
+void Renderer::flushPendingCaptures() {
+    for (const PendingCapture& capture : pendingCaptures) {
+        void* ptr = nullptr;
+        D3D12_RANGE readRange = {0, static_cast<SIZE_T>(capture.rowPitch) * capture.height};
+        if (SUCCEEDED(capture.readbackBuffer->Map(0, &readRange, &ptr))) {
+            saveReadbackAsBmp(capture, ptr);
+            capture.readbackBuffer->Unmap(0, nullptr);
+        }
+    }
+
+    pendingCaptures.clear();
 }
 
 void Renderer::endFrame() {
@@ -430,10 +572,11 @@ void Renderer::endFrame() {
         CloseHandle(event);
     }
 
+    flushPendingCaptures();
     frameIndex = swapChain->GetCurrentBackBufferIndex();
 }
 
-ComPtr<ID3D12Resource> Renderer::createVertexBuffer(const void* data, size_t size) {
+ComPtr<ID3D12Resource> Renderer::createBuffer(const void* data, size_t size, D3D12_RESOURCE_STATES finalState) {
     LogToFile("createVertexBuffer: start");
     char msg[256];
     sprintf_s(msg, "createVertexBuffer: size=%zu", size);
@@ -463,9 +606,9 @@ ComPtr<ID3D12Resource> Renderer::createVertexBuffer(const void* data, size_t siz
     HRESULT hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &desc,
                                     D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&buffer));
     if (FAILED(hr)) {
-        char msg[256];
-        sprintf_s(msg, "ERROR: CreateCommittedResource for vertex buffer failed: 0x%08X", hr);
-        LogToFile(msg);
+        char errorMsg[256];
+        sprintf_s(errorMsg, "ERROR: CreateCommittedResource for vertex buffer failed: 0x%08X", hr);
+        LogToFile(errorMsg);
         throw std::runtime_error("CreateCommittedResource failed");
     }
     LogToFile("createVertexBuffer: buffer created");
@@ -493,13 +636,27 @@ ComPtr<ID3D12Resource> Renderer::createVertexBuffer(const void* data, size_t siz
     LogToFile("createVertexBuffer: data copied to upload buffer");
 
     commandList->CopyResource(buffer.Get(), uploadBuffer.Get());
+
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = buffer.Get();
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    barrier.Transition.StateAfter = finalState;
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    commandList->ResourceBarrier(1, &barrier);
+
+    uploadBuffers.push_back(uploadBuffer);
     LogToFile("createVertexBuffer: done");
 
     return buffer;
 }
 
+ComPtr<ID3D12Resource> Renderer::createVertexBuffer(const void* data, size_t size) {
+    return createBuffer(data, size, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+}
+
 ComPtr<ID3D12Resource> Renderer::createIndexBuffer(const void* data, size_t size) {
-    return createVertexBuffer(data, size);
+    return createBuffer(data, size, D3D12_RESOURCE_STATE_INDEX_BUFFER);
 }
 
 ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidth, int texHeight) {
@@ -597,6 +754,8 @@ ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidt
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     commandList->ResourceBarrier(1, &barrier);
+
+    uploadBuffers.push_back(uploadBuffer);
 
     return texture;
 }
