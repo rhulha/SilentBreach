@@ -1,0 +1,81 @@
+#pragma once
+#include <d3d12.h>
+#include <dxgi1_6.h>
+#include <directxmath.h>
+#include <wrl/client.h>
+#include <vector>
+#include <cstdint>
+
+using Microsoft::WRL::ComPtr;
+using namespace DirectX;
+
+struct Vertex {
+    XMFLOAT3 position;
+    XMFLOAT2 uv;
+};
+
+struct ConstantBuffer {
+    XMMATRIX view;
+    XMMATRIX projection;
+};
+
+class Renderer {
+public:
+    Renderer(int width, int height, HWND hwnd);
+    ~Renderer();
+
+    void finishInitialization();
+    void beginFrame();
+    void endFrame();
+    void clear(float r, float g, float b, float a);
+
+    ID3D12Device2* getDevice() { return device.Get(); }
+    ID3D12GraphicsCommandList* getCommandList() { return commandList.Get(); }
+
+    ComPtr<ID3D12Resource> createVertexBuffer(const void* data, size_t size);
+    ComPtr<ID3D12Resource> createIndexBuffer(const void* data, size_t size);
+    ComPtr<ID3D12Resource> createTexture(const uint32_t* data, int width, int height);
+
+    D3D12_GPU_DESCRIPTOR_HANDLE createTextureSRV(ID3D12Resource* texture);
+    void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
+
+    void drawIndexed(
+        ID3D12Resource* vertexBuffer,
+        ID3D12Resource* indexBuffer,
+        uint32_t indexCount,
+        D3D12_GPU_DESCRIPTOR_HANDLE texture
+    );
+
+private:
+    void createDevice();
+    void createSwapChain(HWND hwnd);
+    void createRenderTargets();
+    void createDepthBuffer();
+    void createCommandList();
+    void createRootSignature();
+    void createPipelineState();
+    void compileShaders();
+
+    ComPtr<ID3D12Device2> device;
+    ComPtr<ID3D12CommandQueue> commandQueue;
+    ComPtr<IDXGISwapChain4> swapChain;
+    ComPtr<ID3D12DescriptorHeap> rtvHeap, dsvHeap, srvHeap;
+    ComPtr<ID3D12Resource> renderTargets[2];
+    ComPtr<ID3D12Resource> depthBuffer;
+    ComPtr<ID3D12CommandAllocator> commandAllocator;
+    ComPtr<ID3D12GraphicsCommandList> commandList;
+    ComPtr<ID3D12RootSignature> rootSignature;
+    ComPtr<ID3D12PipelineState> pipelineState;
+    ComPtr<ID3D12Resource> constantBuffer;
+
+    ComPtr<ID3DBlob> vsBlob, psBlob;
+
+    ComPtr<ID3D12Fence> fence;
+    uint64_t fenceValue = 0;
+
+    int width, height;
+    int frameIndex = 0;
+    uint32_t rtvDescriptorSize = 0;
+    uint32_t srvDescriptorSize = 0;
+    uint32_t nextSrvIndex = 0;
+};
