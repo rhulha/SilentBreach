@@ -4,6 +4,7 @@
 #include "Input.h"
 #include <chrono>
 #include <fstream>
+#include <thread>
 
 std::ofstream g_debugLog("DirectXFPS_debug.log");
 
@@ -74,6 +75,25 @@ bool Window::processMessages() {
         DispatchMessage(&msg);
     }
     return !shouldClose;
+}
+
+void Window::toggleFullscreen() {
+    DWORD style = GetWindowLong(hwnd, GWL_STYLE);
+    if (isFullscreen) {
+        SetWindowLong(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
+        SetWindowPlacement(hwnd, &windowPlacement);
+        ClipCursor(nullptr);
+        ShowCursor(TRUE);
+        isFullscreen = false;
+    } else {
+        GetWindowPlacement(hwnd, &windowPlacement);
+        SetWindowLong(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
+        SetWindowPos(hwnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_FRAMECHANGED);
+        RECT rect = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        ClipCursor(&rect);
+        ShowCursor(FALSE);
+        isFullscreen = true;
+    }
 }
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
@@ -152,6 +172,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
             if (input.isKeyPressed(VK_ESCAPE)) {
                 g_debugLog << "Escape pressed, exiting" << std::endl << std::flush;
                 break;
+            }
+
+            if (input.isKeyPressed(VK_F11)) {
+                window.toggleFullscreen();
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
 
             if (frameCount <= 5) {

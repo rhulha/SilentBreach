@@ -8,6 +8,7 @@ public:
     ~Window();
 
     bool processMessages();
+    void toggleFullscreen();
     HWND getHandle() const { return hwnd; }
     int getWidth() const { return width; }
     int getHeight() const { return height; }
@@ -18,6 +19,8 @@ private:
     HWND hwnd = nullptr;
     int width, height;
     bool shouldClose = false;
+    bool isFullscreen = false;
+    WINDOWPLACEMENT windowPlacement = {};
 
     static Window* instance;
 };

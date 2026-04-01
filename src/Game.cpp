@@ -31,7 +31,7 @@ void Game::update(float dt, const Input& input) {
     if (input.isKeyPressed('D')) right += 1;
 
     camera.move(forward, right, dt);
-    camera.rotate((float)input.getMouseDeltaY(), (float)input.getMouseDeltaX());
+    camera.rotate(-(float)input.getMouseDeltaY(), -(float)input.getMouseDeltaX());
 
     screenCapture.update(dt);
     GameLogToFile("update: done");
