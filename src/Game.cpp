@@ -3,6 +3,7 @@
 #include <fstream>
 #include <cmath>
 #include <algorithm>
+#include <string>
 
 inline void GameLogToFile(const char* msg) {
     std::ofstream log("DirectXFPS_game.log", std::ios::app);
@@ -107,6 +108,29 @@ static void appendCrosshair(std::vector<Vertex>& verts, std::vector<uint32_t>& i
     appendRect(verts, idx, arm, 0, len * 0.5f, halfThick, z, aspect);  // right
 }
 
+// A single font glyph as a clip-space quad sampling cell g of the 11-glyph atlas.
+static void appendGlyphQuad(std::vector<Vertex>& v, std::vector<uint32_t>& idx,
+                            float x, float yBottom, float wx, float wy, int g) {
+    const int glyphs = 11;
+    float u0 = (float)g / glyphs, u1 = (float)(g + 1) / glyphs;
+    float x1 = x + wx, y1 = yBottom + wy, z = 0.002f;
+    uint32_t base = (uint32_t)v.size();
+    v.push_back({XMFLOAT3(x, y1, z), XMFLOAT2(u0, 0)});
+    v.push_back({XMFLOAT3(x1, y1, z), XMFLOAT2(u1, 0)});
+    v.push_back({XMFLOAT3(x1, yBottom, z), XMFLOAT2(u1, 1)});
+    v.push_back({XMFLOAT3(x, yBottom, z), XMFLOAT2(u0, 1)});
+    idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+}
+
+static void emitText(std::vector<Vertex>& v, std::vector<uint32_t>& idx,
+                     const std::string& s, float x, float yBottom, float wx, float wy) {
+    for (char c : s) {
+        int g = (c == '/') ? 10 : (c - '0');
+        appendGlyphQuad(v, idx, x, yBottom, wx, wy, g);
+        x += wx;
+    }
+}
+
 static void appendCone(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
                        float cx, float baseY, float cz, float radius, float height, int segments) {
     XMFLOAT3 apex = {cx, baseY + height, cz};
@@ -186,12 +210,36 @@ void Game::update(float dt, const Input& input) {
     float ground = heightmap.heightAt(px, pz);
     camera.setPosition(XMVectorSet(px, ground + eyeHeight, pz, 1.0f));
 
-    // Shooting: left mouse fires, rate-limited, triggering recoil and a flash.
-    if (input.isKeyPressed(VK_LBUTTON) && fireCooldown <= 0.0f) {
-        fireCooldown = fireRate;
-        recoilTime = recoilDuration;
-        flashTime = flashDuration;
-        audio.play();
+    // Reloading: refills the magazine from the reserve when the animation ends.
+    bool reloading = reloadTime > 0.0f;
+    if (reloading) {
+        reloadTime -= dt;
+        if (reloadTime <= 0.0f) {
+            reloadTime = 0.0f;
+            int need = magSize - magAmmo;
+            int take = need < reserveAmmo ? need : reserveAmmo;
+            magAmmo += take;
+            reserveAmmo -= take;
+        }
+    }
+
+    // Manual reload with R.
+    if (input.isKeyPressed('R') && !reloading && magAmmo < magSize && reserveAmmo > 0) {
+        reloadTime = reloadDuration;
+        reloading = true;
+    }
+
+    // Shooting: left mouse fires, rate-limited, triggering recoil, flash, sound.
+    if (input.isKeyPressed(VK_LBUTTON) && fireCooldown <= 0.0f && !reloading) {
+        if (magAmmo > 0) {
+            fireCooldown = fireRate;
+            recoilTime = recoilDuration;
+            flashTime = flashDuration;
+            audio.play();
+            magAmmo--;
+        } else if (reserveAmmo > 0) {
+            reloadTime = reloadDuration; // auto-reload on an empty magazine
+        }
     }
     fireCooldown -= dt;
     recoilTime -= dt;
@@ -216,11 +264,16 @@ void Game::render() {
         }
     }
 
-    // Weapon (and muzzle flash) render in view space with a recoil kick.
+    // Weapon renders in view space with a recoil kick and, while reloading, a
+    // dip-down-and-back animation.
     float kick = recoilTime / recoilDuration;
+    float reloadPhase = reloadTime > 0.0f ? 1.0f - reloadTime / reloadDuration : 0.0f;
+    float dip = sinf(reloadPhase * XM_PI);
     XMMATRIX recoil = XMMatrixRotationX(-0.22f * kick) *
                       XMMatrixTranslation(0.0f, 0.02f * kick, -0.12f * kick);
-    renderer.updateWeaponConstantBuffer(recoil, proj);
+    XMMATRIX reload = XMMatrixRotationX(0.15f * dip) *
+                      XMMatrixTranslation(0.0f, -0.12f * dip, 0.0f);
+    renderer.updateWeaponConstantBuffer(recoil * reload, proj);
     renderer.drawIndexedWeapon(weaponMesh.vertexBuffer, weaponMesh.indexBuffer,
                                weaponMesh.indexCount, weaponMesh.vertexCount, weaponMesh.textureSRV);
     if (flashTime > 0.0f) {
@@ -233,6 +286,7 @@ void Game::render() {
     for (Mesh& m : hudMeshes) {
         renderer.drawIndexedHud(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV);
     }
+    drawHudText();
 
     std::string captureFilename;
     if (screenCapture.takePendingCapture(captureFilename)) {
@@ -395,4 +449,32 @@ void Game::createHud() {
     std::vector<uint32_t> ci;
     appendCrosshair(cv, ci, halfThick, len, gap, 0.0f, aspect);
     hudMeshes.push_back(buildMesh(cv, ci, TextureGen::generateSolid(4, 0xFFFFFFFF)));
+
+    // Font atlas + per-frame dynamic buffers for the numeric readouts.
+    Texture font = TextureGen::generateFontAtlas();
+    hudText.texture = renderer.createTexture(font.data.data(), font.width, font.height).Detach();
+    hudText.textureSRV = renderer.createTextureSRV(hudText.texture);
+    hudText.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex)).Detach();
+    hudText.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();
+}
+
+void Game::drawHudText() {
+    const float wy = 0.10f, wx = 0.039f;
+
+    std::vector<Vertex> v;
+    std::vector<uint32_t> idx;
+
+    emitText(v, idx, std::to_string(health), -0.95f, -0.93f, wx, wy);
+
+    std::string ammo = std::to_string(magAmmo) + "/" + std::to_string(reserveAmmo);
+    float ammoWidth = ammo.size() * wx;
+    emitText(v, idx, ammo, 0.95f - ammoWidth, -0.93f, wx, wy);
+
+    renderer.updateDynamicBuffer(hudText.vertexBuffer, v.data(), v.size() * sizeof(Vertex));
+    renderer.updateDynamicBuffer(hudText.indexBuffer, idx.data(), idx.size() * sizeof(uint32_t));
+    hudText.vertexCount = (uint32_t)v.size();
+    hudText.indexCount = (uint32_t)idx.size();
+
+    renderer.drawIndexedHud(hudText.vertexBuffer, hudText.indexBuffer,
+                            hudText.indexCount, hudText.vertexCount, hudText.textureSRV);
 }

@@ -37,6 +37,10 @@ public:
     ComPtr<ID3D12Resource> createIndexBuffer(const void* data, size_t size);
     ComPtr<ID3D12Resource> createTexture(const uint32_t* data, int width, int height);
 
+    // CPU-writable buffer for data rebuilt every frame (e.g. HUD text).
+    ComPtr<ID3D12Resource> createDynamicBuffer(size_t byteSize);
+    void updateDynamicBuffer(ID3D12Resource* buffer, const void* data, size_t size);
+
     D3D12_GPU_DESCRIPTOR_HANDLE createTextureSRV(ID3D12Resource* texture);
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
     void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);

@@ -38,6 +38,7 @@ private:
     void createSky();
     void createWeapon();
     void createHud();
+    void drawHudText();
     Mesh buildMesh(const std::vector<Vertex>& verts,
                    const std::vector<uint32_t>& indices,
                    Texture texture);
@@ -53,13 +54,22 @@ private:
     Mesh weaponMesh;
     Mesh flashMesh;
     std::vector<Mesh> hudMeshes;
+    Mesh hudText;
     float fireCooldown = 0.0f;
     float recoilTime = 0.0f;
     float flashTime = 0.0f;
+
+    int health = 100;
+    int magAmmo = 12;
+    int reserveAmmo = 48;
+    float reloadTime = 0.0f;
 
     const float eyeHeight = 1.7f;
     const float treeRadius = 1.4f;
     const float fireRate = 0.18f;
     const float recoilDuration = 0.12f;
     const float flashDuration = 0.05f;
+    const int magSize = 12;
+    const float reloadDuration = 1.1f;
+    static const int kHudMaxQuads = 16;
 };

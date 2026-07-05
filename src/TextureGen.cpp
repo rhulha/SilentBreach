@@ -244,4 +244,48 @@ Texture generateMuzzleFlash(int size) {
     return tex;
 }
 
+// Atlas of 11 glyphs (0-9 and '/') laid out in a single row. Each glyph is a
+// 3x5 pixel pattern scaled up, white on a dark box, so numbers can be composed
+// as textured quads without needing alpha blending.
+Texture generateFontAtlas() {
+    static const char* F[11] = {
+        "111" "101" "101" "101" "111", // 0
+        "010" "110" "010" "010" "111", // 1
+        "111" "001" "111" "100" "111", // 2
+        "111" "001" "111" "001" "111", // 3
+        "101" "101" "111" "001" "001", // 4
+        "111" "100" "111" "001" "111", // 5
+        "111" "100" "111" "101" "111", // 6
+        "111" "001" "001" "010" "010", // 7
+        "111" "101" "111" "101" "111", // 8
+        "111" "101" "111" "001" "111", // 9
+        "001" "001" "010" "100" "100", // '/'
+    };
+    const int glyphs = 11, gw = 3, gh = 5, S = 8, pad = 6;
+    const int cellW = gw * S + 2 * pad;
+    const int cellH = gh * S + 2 * pad;
+    const int W = cellW * glyphs, H = cellH;
+
+    Texture tex;
+    tex.width = W;
+    tex.height = H;
+    tex.data.assign((size_t)W * H, rgba(20, 20, 26));
+
+    for (int g = 0; g < glyphs; g++) {
+        const char* p = F[g];
+        int ox = g * cellW + pad, oy = pad;
+        for (int r = 0; r < gh; r++) {
+            for (int c = 0; c < gw; c++) {
+                if (p[r * gw + c] != '1') continue;
+                for (int yy = 0; yy < S; yy++) {
+                    for (int xx = 0; xx < S; xx++) {
+                        tex.data[(size_t)(oy + r * S + yy) * W + (ox + c * S + xx)] = rgba(240, 240, 245);
+                    }
+                }
+            }
+        }
+    }
+    return tex;
+}
+
 }

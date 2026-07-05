@@ -715,6 +715,38 @@ ComPtr<ID3D12Resource> Renderer::createIndexBuffer(const void* data, size_t size
     return createBuffer(data, size, D3D12_RESOURCE_STATE_INDEX_BUFFER);
 }
 
+ComPtr<ID3D12Resource> Renderer::createDynamicBuffer(size_t byteSize) {
+    D3D12_RESOURCE_DESC desc = {};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    desc.Width = byteSize;
+    desc.Height = 1;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = DXGI_FORMAT_UNKNOWN;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+
+    D3D12_HEAP_PROPERTIES uploadHeap = {};
+    uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
+    uploadHeap.CreationNodeMask = 1;
+    uploadHeap.VisibleNodeMask = 1;
+
+    ComPtr<ID3D12Resource> buffer;
+    device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer));
+    return buffer;
+}
+
+void Renderer::updateDynamicBuffer(ID3D12Resource* buffer, const void* data, size_t size) {
+    if (!buffer || !data || size == 0) return;
+    void* ptr = nullptr;
+    D3D12_RANGE readRange = {0, 0};
+    if (SUCCEEDED(buffer->Map(0, &readRange, &ptr))) {
+        memcpy(ptr, data, size);
+        buffer->Unmap(0, nullptr);
+    }
+}
+
 ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidth, int texHeight) {
     LogToFile("createTexture: start");
     D3D12_RESOURCE_DESC desc = {};

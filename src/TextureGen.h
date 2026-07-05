@@ -17,4 +17,5 @@ namespace TextureGen {
     Texture generateSky(int size, bool hasSun);
     Texture generateGunmetal(int size);
     Texture generateMuzzleFlash(int size);
+    Texture generateFontAtlas();
 }
