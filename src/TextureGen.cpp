@@ -176,10 +176,14 @@ Texture generateSky(int size) {
             float g = lerp(116, 214, t);
             float b = lerp(206, 240, t);
 
-            // Soft clouds, mostly in the upper sky.
+            // Soft clouds in a mid-sky band, leaving the zenith clear so the
+            // skybox faces meet seamlessly at the top.
             float cloud = fbm(u * 4.0f, v * 4.0f + 3.1f);
             float coverage = std::clamp((cloud - 0.55f) * 3.2f, 0.0f, 1.0f);
-            coverage *= std::clamp(1.0f - v * 1.1f, 0.0f, 1.0f);
+            coverage *= std::clamp(1.0f - fabsf(v - 0.42f) / 0.32f, 0.0f, 1.0f);
+            // Fade clouds away from every face edge so the skybox faces stay
+            // clear blue where they meet, hiding the cube seams.
+            coverage *= std::clamp(std::min(u, 1.0f - u) / 0.18f, 0.0f, 1.0f);
             r = lerp(r, 248, coverage);
             g = lerp(g, 250, coverage);
             b = lerp(b, 252, coverage);

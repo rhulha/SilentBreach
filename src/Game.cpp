@@ -233,10 +233,17 @@ void Game::createSky() {
     std::vector<Vertex> verts;
     std::vector<uint32_t> idx;
     XMFLOAT2 uv[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-    for (auto& f : faces) {
+    for (int fi = 0; fi < 5; fi++) {
+        Face f = faces[fi];
+        bool top = (fi == 4);
         int ci[4] = {f.a, f.b, f.c, f.d};
         uint32_t base = (uint32_t)verts.size();
-        for (int k = 0; k < 4; k++) verts.push_back({corners[ci[k]], uv[k]});
+        for (int k = 0; k < 4; k++) {
+            // The top face samples the clear zenith so it matches the tops of
+            // the side faces (v=0) without a visible seam.
+            XMFLOAT2 texUv = top ? XMFLOAT2(0.5f, 0.02f) : uv[k];
+            verts.push_back({corners[ci[k]], texUv});
+        }
         idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
     }
 
