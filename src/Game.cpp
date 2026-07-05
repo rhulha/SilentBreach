@@ -261,9 +261,28 @@ void Game::render() {
     XMMATRIX proj = camera.getProjectionMatrix();
     renderer.updateConstantBuffer(view, proj);
 
+    XMMATRIX identity = XMMatrixIdentity();
     for (Mesh& m : meshes) {
         if (m.vertexBuffer) {
-            renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV);
+            renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV, identity);
+        }
+    }
+
+    // Instanced trees: one base trunk/foliage mesh drawn per placement matrix.
+    for (const XMFLOAT4X4& inst : treeInstances) {
+        XMMATRIX model = XMLoadFloat4x4(&inst);
+        renderer.drawIndexed(treeTrunkMesh.vertexBuffer, treeTrunkMesh.indexBuffer,
+                             treeTrunkMesh.indexCount, treeTrunkMesh.vertexCount, treeTrunkMesh.textureSRV, model);
+        renderer.drawIndexed(treeFoliageMesh.vertexBuffer, treeFoliageMesh.indexBuffer,
+                             treeFoliageMesh.indexCount, treeFoliageMesh.vertexCount, treeFoliageMesh.textureSRV, model);
+    }
+
+    // Instanced enemies: shared base meshes drawn per placement matrix.
+    for (const XMFLOAT4X4& inst : enemyInstances) {
+        XMMATRIX model = XMLoadFloat4x4(&inst);
+        for (Mesh& part : enemyParts) {
+            renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
+                                 part.vertexCount, part.textureSRV, model);
         }
     }
 
@@ -347,27 +366,30 @@ void Game::createTerrain() {
 void Game::createTrees() {
     float half = heightmap.worldSize() * 0.5f;
 
+    // One base tree built at the local origin (trunk base at y=0); instances
+    // reuse it via per-object model matrices.
+    std::vector<Vertex> trunkV, foliageV;
+    std::vector<uint32_t> trunkI, foliageI;
+    const float trunkH = 3.0f;
+    appendBox(trunkV, trunkI, 0.0f, 0.0f, 0.0f, 0.35f, trunkH);
+    appendCone(foliageV, foliageI, 0.0f, trunkH - 0.8f, 0.0f, 2.3f, 3.6f, 10);
+    appendCone(foliageV, foliageI, 0.0f, trunkH + 1.2f, 0.0f, 1.5f, 3.0f, 10);
+    treeTrunkMesh = buildMesh(trunkV, trunkI, TextureGen::generateBark(64));
+    treeFoliageMesh = buildMesh(foliageV, foliageI, TextureGen::generateLeaves(128));
+
     for (int i = 0; i < 390; i++) {
         float x = (hashRand(i * 2 + 1) * 2.0f - 1.0f) * (half - 12.0f);
         float z = (hashRand(i * 2 + 2) * 2.0f - 1.0f) * (half - 12.0f);
         if (x * x + z * z < 100.0f) continue; // keep the spawn area clear
         trees.push_back({x, z});
-    }
 
-    std::vector<Vertex> trunkV, foliageV;
-    std::vector<uint32_t> trunkI, foliageI;
-
-    for (const Tree& t : trees) {
-        float baseY = heightmap.heightAt(t.x, t.z) - 0.3f;
-        float trunkH = 3.0f;
-        appendBox(trunkV, trunkI, t.x, baseY, t.z, 0.35f, trunkH);
-        appendCone(foliageV, foliageI, t.x, baseY + trunkH - 0.8f, t.z, 2.3f, 3.6f, 10);
-        appendCone(foliageV, foliageI, t.x, baseY + trunkH + 1.2f, t.z, 1.5f, 3.0f, 10);
-    }
-
-    if (!trunkV.empty()) {
-        meshes.push_back(buildMesh(trunkV, trunkI, TextureGen::generateBark(64)));
-        meshes.push_back(buildMesh(foliageV, foliageI, TextureGen::generateLeaves(128)));
+        float groundY = heightmap.heightAt(x, z) - 0.3f;
+        float s = 0.8f + hashRand(i * 5 + 9) * 0.5f;
+        float yaw = hashRand(i * 7 + 3) * XM_2PI;
+        XMMATRIX m = XMMatrixScaling(s, s, s) * XMMatrixRotationY(yaw) * XMMatrixTranslation(x, groundY, z);
+        XMFLOAT4X4 f;
+        XMStoreFloat4x4(&f, m);
+        treeInstances.push_back(f);
     }
 }
 
@@ -399,51 +421,51 @@ void Game::createEnemies() {
         return c(r) | (c(g) << 8) | (c(b) << 16) | (255u << 24);
     };
 
+    // Build the model once in local space: feet at y=0, centered on origin,
+    // scaled to human height, Z-flipped into our left-handed world. Lighting is
+    // baked into uv.x (there are no per-vertex normals on the GPU).
+    for (const ModelMeshData& m : model.meshes) {
+        std::vector<Vertex> verts;
+        verts.reserve(m.positions.size());
+        for (size_t i = 0; i < m.positions.size(); i++) {
+            float lx = (m.positions[i].x - cx) * scale;
+            float ly = (m.positions[i].y - minY) * scale;
+            float lz = (-m.positions[i].z - cz) * scale;
+
+            float shade = 0.7f;
+            if (i < m.normals.size()) {
+                XMVECTOR n = XMVector3Normalize(
+                    XMVectorSet(m.normals[i].x, m.normals[i].y, -m.normals[i].z, 0.0f));
+                float ndotl = XMVectorGetX(XMVector3Dot(n, light));
+                shade = 0.32f + 0.68f * fmaxf(0.0f, ndotl);
+            }
+            verts.push_back({XMFLOAT3(lx, ly, lz), XMFLOAT2(std::clamp(shade, 0.02f, 0.98f), 0.5f)});
+        }
+
+        // Shading ramp (dark -> base color) indexed by the baked shade value.
+        Texture ramp;
+        ramp.width = 64;
+        ramp.height = 1;
+        ramp.data.resize(64);
+        for (int x = 0; x < 64; x++) {
+            float t = x / 63.0f;
+            ramp.data[x] = pack(m.color.x * t, m.color.y * t, m.color.z * t);
+        }
+        enemyParts.push_back(buildMesh(verts, m.indices, ramp));
+    }
+
     const int enemyCount = 3;
     float half = heightmap.worldSize() * 0.5f;
-
     for (int e = 0; e < enemyCount; e++) {
         float ex = (hashRand(e * 2 + 501) * 2.0f - 1.0f) * (half - 16.0f);
         float ez = (hashRand(e * 2 + 502) * 2.0f - 1.0f) * (half - 16.0f);
         if (ex * ex + ez * ez < 225.0f) ez += 18.0f; // keep clear of the spawn point
         float groundY = heightmap.heightAt(ex, ez);
         float yaw = hashRand(e * 3 + 777) * XM_2PI;
-        float cs = cosf(yaw), sn = sinf(yaw);
-
-        for (const ModelMeshData& m : model.meshes) {
-            std::vector<Vertex> verts;
-            verts.reserve(m.positions.size());
-            for (size_t i = 0; i < m.positions.size(); i++) {
-                float lx = (m.positions[i].x - cx) * scale;
-                float ly = (m.positions[i].y - minY) * scale;
-                float lz = (-m.positions[i].z - cz) * scale;
-                float wx = ex + (lx * cs - lz * sn);
-                float wz = ez + (lx * sn + lz * cs);
-                float wy = groundY + ly;
-
-                float shade = 0.7f;
-                if (i < m.normals.size()) {
-                    float nx = m.normals[i].x, ny = m.normals[i].y, nz = -m.normals[i].z;
-                    float rx = nx * cs - nz * sn, rz = nx * sn + nz * cs;
-                    XMVECTOR n = XMVector3Normalize(XMVectorSet(rx, ny, rz, 0.0f));
-                    float ndotl = XMVectorGetX(XMVector3Dot(n, light));
-                    shade = 0.32f + 0.68f * fmaxf(0.0f, ndotl);
-                }
-                verts.push_back({XMFLOAT3(wx, wy, wz), XMFLOAT2(std::clamp(shade, 0.02f, 0.98f), 0.5f)});
-            }
-
-            // Shading ramp (dark -> base color) indexed by the baked shade value.
-            Texture ramp;
-            ramp.width = 64;
-            ramp.height = 1;
-            ramp.data.resize(64);
-            for (int x = 0; x < 64; x++) {
-                float t = x / 63.0f;
-                ramp.data[x] = pack(m.color.x * t, m.color.y * t, m.color.z * t);
-            }
-
-            meshes.push_back(buildMesh(verts, m.indices, ramp));
-        }
+        XMMATRIX mtx = XMMatrixRotationY(yaw) * XMMatrixTranslation(ex, groundY, ez);
+        XMFLOAT4X4 f;
+        XMStoreFloat4x4(&f, mtx);
+        enemyInstances.push_back(f);
     }
 
     GameLogToFile("createEnemies: placed enemies");

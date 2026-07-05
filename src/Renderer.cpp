@@ -275,7 +275,7 @@ void Renderer::createRootSignature() {
     ranges[1].NumDescriptors = 256;
     ranges[1].BaseShaderRegister = 0;
 
-    D3D12_ROOT_PARAMETER params[2] = {};
+    D3D12_ROOT_PARAMETER params[3] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[0].DescriptorTable.NumDescriptorRanges = 1;
     params[0].DescriptorTable.pDescriptorRanges = &ranges[0];
@@ -285,6 +285,13 @@ void Renderer::createRootSignature() {
     params[1].DescriptorTable.NumDescriptorRanges = 1;
     params[1].DescriptorTable.pDescriptorRanges = &ranges[1];
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+
+    // Per-object model matrix as root constants (b1): set cheaply per draw.
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[2].Constants.ShaderRegister = 1;
+    params[2].Constants.RegisterSpace = 0;
+    params[2].Constants.Num32BitValues = 16;
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
     D3D12_STATIC_SAMPLER_DESC sampler = {};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -298,7 +305,7 @@ void Renderer::createRootSignature() {
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC desc = {};
-    desc.NumParameters = 2;
+    desc.NumParameters = 3;
     desc.pParameters = params;
     desc.NumStaticSamplers = 1;
     desc.pStaticSamplers = &sampler;
@@ -319,6 +326,10 @@ cbuffer MatrixBuffer : register(b0) {
     float4x4 projection;
 };
 
+cbuffer ModelBuffer : register(b1) {
+    float4x4 model;
+};
+
 struct VS_INPUT {
     float3 position : POSITION;
     float2 uv : TEXCOORD0;
@@ -332,6 +343,7 @@ struct VS_OUTPUT {
 VS_OUTPUT main(VS_INPUT input) {
     VS_OUTPUT output;
     float4 pos = float4(input.position, 1.0f);
+    pos = mul(pos, model);
     pos = mul(pos, view);
     pos = mul(pos, projection);
     output.position = pos;
@@ -863,7 +875,8 @@ D3D12_GPU_DESCRIPTOR_HANDLE Renderer::createTextureSRV(ID3D12Resource* texture) 
 
 static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* vertexBuffer,
                        ID3D12Resource* indexBuffer, uint32_t indexCount, uint32_t vertexCount,
-                       D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+                       D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle, D3D12_GPU_DESCRIPTOR_HANDLE texture,
+                       const XMMATRIX& model) {
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
     vbv.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
     vbv.SizeInBytes = vertexCount * sizeof(Vertex);
@@ -880,26 +893,31 @@ static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* v
 
     commandList->SetGraphicsRootDescriptorTable(0, cbvHandle);
     commandList->SetGraphicsRootDescriptorTable(1, texture);
+    XMMATRIX modelT = XMMatrixTranspose(model);
+    commandList->SetGraphicsRoot32BitConstants(2, 16, &modelT, 0);
 
     commandList->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
 }
 
 void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                           uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+                           uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture,
+                           const XMMATRIX& model) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture);
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, model);
 }
 
 void Renderer::drawIndexedWeapon(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
                                  uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     cbvHandle.ptr += srvDescriptorSize;
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture);
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture,
+               XMMatrixIdentity());
 }
 
 void Renderer::drawIndexedHud(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
                               uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     cbvHandle.ptr += 2 * srvDescriptorSize;
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture);
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture,
+               XMMatrixIdentity());
 }

@@ -49,8 +49,15 @@ private:
     ScreenCapture screenCapture;
     Audio audio;
     Heightmap heightmap;
-    std::vector<Mesh> meshes;
+    std::vector<Mesh> meshes; // static world geometry (terrain, sky), identity model
+
     std::vector<Tree> trees;
+    Mesh treeTrunkMesh;                    // one base tree, reused per instance
+    Mesh treeFoliageMesh;
+    std::vector<XMFLOAT4X4> treeInstances; // per-tree model matrices
+
+    std::vector<Mesh> enemyParts;          // base model meshes, reused per instance
+    std::vector<XMFLOAT4X4> enemyInstances;
 
     Mesh weaponMesh;
     Mesh flashMesh;

@@ -52,7 +52,8 @@ public:
         ID3D12Resource* indexBuffer,
         uint32_t indexCount,
         uint32_t vertexCount,
-        D3D12_GPU_DESCRIPTOR_HANDLE texture
+        D3D12_GPU_DESCRIPTOR_HANDLE texture,
+        const XMMATRIX& model
     );
 
     // Draws using the weapon constant buffer (view-space) so the mesh stays
