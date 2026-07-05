@@ -95,6 +95,7 @@
     <ClCompile Include="src\Game.cpp" />
     <ClCompile Include="src\TextureGen.cpp" />
     <ClCompile Include="src\ScreenCapture.cpp" />
+    <ClCompile Include="src\Heightmap.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Window.h" />
@@ -104,6 +105,7 @@
     <ClInclude Include="src\Game.h" />
     <ClInclude Include="src\TextureGen.h" />
     <ClInclude Include="src\ScreenCapture.h" />
+    <ClInclude Include="src\Heightmap.h" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="shaders\VS.hlsl">

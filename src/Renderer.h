@@ -45,6 +45,7 @@ public:
         ID3D12Resource* vertexBuffer,
         ID3D12Resource* indexBuffer,
         uint32_t indexCount,
+        uint32_t vertexCount,
         D3D12_GPU_DESCRIPTOR_HANDLE texture
     );
 

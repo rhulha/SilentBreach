@@ -774,10 +774,10 @@ D3D12_GPU_DESCRIPTOR_HANDLE Renderer::createTextureSRV(ID3D12Resource* texture) 
 }
 
 void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                           uint32_t indexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+                           uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
     vbv.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
-    vbv.SizeInBytes = 4 * sizeof(Vertex);
+    vbv.SizeInBytes = vertexCount * sizeof(Vertex);
     vbv.StrideInBytes = sizeof(Vertex);
 
     D3D12_INDEX_BUFFER_VIEW ibv = {};

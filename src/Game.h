@@ -3,16 +3,24 @@
 #include "Camera.h"
 #include "Input.h"
 #include "ScreenCapture.h"
+#include "Heightmap.h"
+#include "TextureGen.h"
 #include <directxmath.h>
+#include <vector>
 
 using namespace DirectX;
 
-struct RoomFace {
+struct Mesh {
     ID3D12Resource* vertexBuffer = nullptr;
     ID3D12Resource* indexBuffer = nullptr;
     ID3D12Resource* texture = nullptr;
-    D3D12_GPU_DESCRIPTOR_HANDLE textureSRV;
+    D3D12_GPU_DESCRIPTOR_HANDLE textureSRV{};
     uint32_t indexCount = 0;
+    uint32_t vertexCount = 0;
+};
+
+struct Tree {
+    float x, z;
 };
 
 class Game {
@@ -24,17 +32,20 @@ public:
     void render();
 
 private:
-    void createRoom();
-    void createFace(
-        const XMVECTOR& p1, const XMVECTOR& p2,
-        const XMVECTOR& p3, const XMVECTOR& p4,
-        uint32_t textureType
-    );
+    void createTerrain();
+    void createTrees();
+    void createSky();
+    Mesh buildMesh(const std::vector<Vertex>& verts,
+                   const std::vector<uint32_t>& indices,
+                   Texture texture);
 
     Renderer& renderer;
     Camera camera;
     ScreenCapture screenCapture;
-    RoomFace faces[6];
+    Heightmap heightmap;
+    std::vector<Mesh> meshes;
+    std::vector<Tree> trees;
 
-    enum TextureType { FLOOR, CEILING, WALL1, WALL2, WALL3, WALL4 };
+    const float eyeHeight = 1.7f;
+    const float treeRadius = 1.4f;
 };
