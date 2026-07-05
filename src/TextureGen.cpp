@@ -158,7 +158,7 @@ Texture generateLeaves(int size) {
     return tex;
 }
 
-Texture generateSky(int size) {
+Texture generateSky(int size, bool hasSun) {
     Texture tex;
     tex.width = tex.height = size;
     tex.data.resize(size * size);
@@ -188,17 +188,57 @@ Texture generateSky(int size) {
             g = lerp(g, 250, coverage);
             b = lerp(b, 252, coverage);
 
-            // Sun: bright core with a warm glow.
-            float du = u - sunU, dv = v - sunV;
-            float d = sqrtf(du * du + dv * dv);
-            float core = std::clamp(1.0f - d / 0.05f, 0.0f, 1.0f);
-            float glow = std::clamp(1.0f - d / 0.28f, 0.0f, 1.0f);
-            glow *= glow;
-            r = lerp(r, 255, glow * 0.7f + core);
-            g = lerp(g, 246, glow * 0.7f + core);
-            b = lerp(b, 200, glow * 0.7f + core);
+            // Sun: bright core with a warm glow (only on the sun-bearing face).
+            if (hasSun) {
+                float du = u - sunU, dv = v - sunV;
+                float d = sqrtf(du * du + dv * dv);
+                float core = std::clamp(1.0f - d / 0.05f, 0.0f, 1.0f);
+                float glow = std::clamp(1.0f - d / 0.28f, 0.0f, 1.0f);
+                glow *= glow;
+                r = lerp(r, 255, glow * 0.7f + core);
+                g = lerp(g, 246, glow * 0.7f + core);
+                b = lerp(b, 200, glow * 0.7f + core);
+            }
 
             tex.data[y * size + x] = rgba((int)r, (int)g, (int)b);
+        }
+    }
+    return tex;
+}
+
+// Vertical gradient from light (top) to dark (bottom). The weapon maps its
+// faces to different rows of this to fake shading without real lighting.
+Texture generateGunmetal(int size) {
+    Texture tex;
+    tex.width = tex.height = size;
+    tex.data.resize(size * size);
+
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            float t = (float)y / size;
+            float n = valueNoise((float)x * 0.5f, (float)y * 0.5f) * 0.10f - 0.05f;
+            int shade = (int)(lerp(188, 46, t) + n * 255);
+            tex.data[y * size + x] = rgba(shade, shade, shade + 6);
+        }
+    }
+    return tex;
+}
+
+Texture generateMuzzleFlash(int size) {
+    Texture tex;
+    tex.width = tex.height = size;
+    tex.data.resize(size * size);
+
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            float u = (float)x / size - 0.5f;
+            float v = (float)y / size - 0.5f;
+            float d = sqrtf(u * u + v * v) * 2.0f;
+            float glow = std::clamp(1.0f - d, 0.0f, 1.0f);
+            int r = (int)lerp(240, 255, glow);
+            int g = (int)lerp(140, 245, glow);
+            int b = (int)lerp(20, 180, glow);
+            tex.data[y * size + x] = rgba(r, g, b);
         }
     }
     return tex;

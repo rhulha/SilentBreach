@@ -227,6 +227,25 @@ void Renderer::createCommandList() {
     D3D12_CPU_DESCRIPTOR_HANDLE srvCpuHandle = srvHeap->GetCPUDescriptorHandleForHeapStart();
     device->CreateConstantBufferView(&cbvDesc, srvCpuHandle);
     LogToFile("createCommandList: constant buffer created");
+
+    // Second constant buffer (heap slot 1) for view-space weapon rendering.
+    hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &cbDesc,
+        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&weaponConstantBuffer));
+    if (FAILED(hr)) {
+        LogToFile("ERROR: CreateCommittedResource for weapon constant buffer failed");
+        throw std::runtime_error("CreateCommittedResource for weapon constant buffer failed");
+    }
+
+    D3D12_CONSTANT_BUFFER_VIEW_DESC weaponCbvDesc = {};
+    weaponCbvDesc.BufferLocation = weaponConstantBuffer->GetGPUVirtualAddress();
+    weaponCbvDesc.SizeInBytes = static_cast<UINT>(cbDesc.Width);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE weaponCpuHandle = srvCpuHandle;
+    weaponCpuHandle.ptr += srvDescriptorSize;
+    device->CreateConstantBufferView(&weaponCbvDesc, weaponCpuHandle);
+    nextSrvIndex = 2; // slots 0 and 1 are the two constant buffer views
+
+    LogToFile("createCommandList: weapon constant buffer created");
     LogToFile("createCommandList: done");
 }
 
@@ -417,6 +436,16 @@ void Renderer::updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projec
     constantBuffer->Map(0, nullptr, &ptr);
     memcpy(ptr, &cb, sizeof(cb));
     constantBuffer->Unmap(0, nullptr);
+}
+
+void Renderer::updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection) {
+    if (!weaponConstantBuffer) return;
+
+    ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection)};
+    void* ptr;
+    weaponConstantBuffer->Map(0, nullptr, &ptr);
+    memcpy(ptr, &cb, sizeof(cb));
+    weaponConstantBuffer->Unmap(0, nullptr);
 }
 
 void Renderer::captureCurrentFrame(const std::string& filename) {
@@ -773,8 +802,9 @@ D3D12_GPU_DESCRIPTOR_HANDLE Renderer::createTextureSRV(ID3D12Resource* texture) 
     return gpuHandle;
 }
 
-void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                           uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* vertexBuffer,
+                       ID3D12Resource* indexBuffer, uint32_t indexCount, uint32_t vertexCount,
+                       D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
     vbv.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
     vbv.SizeInBytes = vertexCount * sizeof(Vertex);
@@ -789,9 +819,21 @@ void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBu
     commandList->IASetVertexBuffers(0, 1, &vbv);
     commandList->IASetIndexBuffer(&ibv);
 
-    D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     commandList->SetGraphicsRootDescriptorTable(0, cbvHandle);
     commandList->SetGraphicsRootDescriptorTable(1, texture);
 
     commandList->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
+}
+
+void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
+                           uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+    D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture);
+}
+
+void Renderer::drawIndexedWeapon(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
+                                 uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+    D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
+    cbvHandle.ptr += srvDescriptorSize;
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture);
 }

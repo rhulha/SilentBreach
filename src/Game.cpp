@@ -41,6 +41,49 @@ static void appendBox(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
     }
 }
 
+// Box with independent half-extents. Each face maps to a fixed row of the
+// gunmetal gradient so up-facing faces look lit and down-facing ones shaded.
+static void appendBoxExt(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                         float cx, float cy, float cz, float hx, float hy, float hz) {
+    float x0 = cx - hx, x1 = cx + hx;
+    float y0 = cy - hy, y1 = cy + hy;
+    float z0 = cz - hz, z1 = cz + hz;
+    XMFLOAT3 c[8] = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1},
+        {x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1},
+    };
+    struct F { int a, b, c, d; float shade; };
+    F faces[6] = {
+        {4, 5, 6, 7, 0.10f}, // top
+        {3, 2, 1, 0, 0.90f}, // bottom
+        {7, 6, 2, 3, 0.42f}, // +z
+        {5, 4, 0, 1, 0.60f}, // -z
+        {6, 5, 1, 2, 0.46f}, // +x
+        {4, 7, 3, 0, 0.56f}, // -x
+    };
+    for (auto& f : faces) {
+        int ci[4] = {f.a, f.b, f.c, f.d};
+        uint32_t base = (uint32_t)verts.size();
+        for (int k = 0; k < 4; k++) verts.push_back({c[ci[k]], XMFLOAT2(0.5f, f.shade)});
+        idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+}
+
+static void appendFlashQuad(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                            float cx, float cy, float cz, float angle, float len, float wid) {
+    float dx = cosf(angle), dy = sinf(angle);
+    float px = -dy, py = dx;
+    auto v = [&](float s, float t) {
+        return XMFLOAT3(cx + dx * len * s + px * wid * t, cy + dy * len * s + py * wid * t, cz);
+    };
+    uint32_t base = (uint32_t)verts.size();
+    verts.push_back({v(1, 1), XMFLOAT2(1, 1)});
+    verts.push_back({v(1, -1), XMFLOAT2(1, 0)});
+    verts.push_back({v(-1, -1), XMFLOAT2(0, 0)});
+    verts.push_back({v(-1, 1), XMFLOAT2(0, 1)});
+    idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+}
+
 static void appendCone(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
                        float cx, float baseY, float cz, float radius, float height, int segments) {
     XMFLOAT3 apex = {cx, baseY + height, cz};
@@ -68,6 +111,8 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: trees created");
     createSky();
     GameLogToFile("Game constructor: sky created");
+    createWeapon();
+    GameLogToFile("Game constructor: weapon created");
 
     float ground = heightmap.heightAt(0.0f, 0.0f);
     camera.setPosition(XMVectorSet(0.0f, ground + eyeHeight, 0.0f, 1.0f));
@@ -114,6 +159,18 @@ void Game::update(float dt, const Input& input) {
     float ground = heightmap.heightAt(px, pz);
     camera.setPosition(XMVectorSet(px, ground + eyeHeight, pz, 1.0f));
 
+    // Shooting: left mouse fires, rate-limited, triggering recoil and a flash.
+    if (input.isKeyPressed(VK_LBUTTON) && fireCooldown <= 0.0f) {
+        fireCooldown = fireRate;
+        recoilTime = recoilDuration;
+        flashTime = flashDuration;
+    }
+    fireCooldown -= dt;
+    recoilTime -= dt;
+    if (recoilTime < 0.0f) recoilTime = 0.0f;
+    flashTime -= dt;
+    if (flashTime < 0.0f) flashTime = 0.0f;
+
     screenCapture.update(dt);
 }
 
@@ -129,6 +186,18 @@ void Game::render() {
         if (m.vertexBuffer) {
             renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV);
         }
+    }
+
+    // Weapon (and muzzle flash) render in view space with a recoil kick.
+    float kick = recoilTime / recoilDuration;
+    XMMATRIX recoil = XMMatrixRotationX(-0.22f * kick) *
+                      XMMatrixTranslation(0.0f, 0.02f * kick, -0.12f * kick);
+    renderer.updateWeaponConstantBuffer(recoil, proj);
+    renderer.drawIndexedWeapon(weaponMesh.vertexBuffer, weaponMesh.indexBuffer,
+                               weaponMesh.indexCount, weaponMesh.vertexCount, weaponMesh.textureSRV);
+    if (flashTime > 0.0f) {
+        renderer.drawIndexedWeapon(flashMesh.vertexBuffer, flashMesh.indexBuffer,
+                                   flashMesh.indexCount, flashMesh.vertexCount, flashMesh.textureSRV);
     }
 
     std::string captureFilename;
@@ -230,10 +299,8 @@ void Game::createSky() {
         {4, 5, 6, 7}, // top   (+y)
     };
 
-    std::vector<Vertex> verts;
-    std::vector<uint32_t> idx;
     XMFLOAT2 uv[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
-    for (int fi = 0; fi < 5; fi++) {
+    auto buildFace = [&](int fi, std::vector<Vertex>& verts, std::vector<uint32_t>& idx) {
         Face f = faces[fi];
         bool top = (fi == 4);
         int ci[4] = {f.a, f.b, f.c, f.d};
@@ -245,7 +312,36 @@ void Game::createSky() {
             verts.push_back({corners[ci[k]], texUv});
         }
         idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
-    }
+    };
 
-    meshes.push_back(buildMesh(verts, idx, TextureGen::generateSky(512)));
+    // The +z face carries the sun; the remaining faces use a plain sky so the
+    // sun appears exactly once in the world.
+    std::vector<Vertex> sunV;
+    std::vector<uint32_t> sunI;
+    buildFace(0, sunV, sunI);
+    meshes.push_back(buildMesh(sunV, sunI, TextureGen::generateSky(512, true)));
+
+    std::vector<Vertex> skyV;
+    std::vector<uint32_t> skyI;
+    for (int fi = 1; fi < 5; fi++) buildFace(fi, skyV, skyI);
+    meshes.push_back(buildMesh(skyV, skyI, TextureGen::generateSky(512, false)));
+}
+
+void Game::createWeapon() {
+    // Built in view space: camera at the origin looking down +z, +x right, +y up.
+    std::vector<Vertex> v;
+    std::vector<uint32_t> idx;
+    appendBoxExt(v, idx, 0.32f, -0.34f, 0.85f, 0.07f, 0.08f, 0.20f); // receiver
+    appendBoxExt(v, idx, 0.32f, -0.30f, 1.15f, 0.03f, 0.035f, 0.22f); // barrel
+    appendBoxExt(v, idx, 0.32f, -0.48f, 0.74f, 0.05f, 0.10f, 0.06f); // grip
+    weaponMesh = buildMesh(v, idx, TextureGen::generateGunmetal(64));
+
+    // Muzzle-flash star at the barrel tip, three crossed quads.
+    std::vector<Vertex> fv;
+    std::vector<uint32_t> fi;
+    float mx = 0.32f, my = -0.30f, mz = 1.40f;
+    for (int i = 0; i < 3; i++) {
+        appendFlashQuad(fv, fi, mx, my, mz + i * 0.002f, i * (XM_PI / 3.0f), 0.13f, 0.04f);
+    }
+    flashMesh = buildMesh(fv, fi, TextureGen::generateMuzzleFlash(64));
 }

@@ -14,5 +14,7 @@ namespace TextureGen {
     Texture generateGrass(int size);
     Texture generateBark(int size);
     Texture generateLeaves(int size);
-    Texture generateSky(int size);
+    Texture generateSky(int size, bool hasSun);
+    Texture generateGunmetal(int size);
+    Texture generateMuzzleFlash(int size);
 }

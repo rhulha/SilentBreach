@@ -39,9 +39,20 @@ public:
 
     D3D12_GPU_DESCRIPTOR_HANDLE createTextureSRV(ID3D12Resource* texture);
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
+    void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
     void captureCurrentFrame(const std::string& filename);
 
     void drawIndexed(
+        ID3D12Resource* vertexBuffer,
+        ID3D12Resource* indexBuffer,
+        uint32_t indexCount,
+        uint32_t vertexCount,
+        D3D12_GPU_DESCRIPTOR_HANDLE texture
+    );
+
+    // Draws using the weapon constant buffer (view-space) so the mesh stays
+    // fixed relative to the camera, like a first-person weapon.
+    void drawIndexedWeapon(
         ID3D12Resource* vertexBuffer,
         ID3D12Resource* indexBuffer,
         uint32_t indexCount,
@@ -81,6 +92,7 @@ private:
     ComPtr<ID3D12RootSignature> rootSignature;
     ComPtr<ID3D12PipelineState> pipelineState;
     ComPtr<ID3D12Resource> constantBuffer;
+    ComPtr<ID3D12Resource> weaponConstantBuffer;
 
     ComPtr<ID3DBlob> vsBlob, psBlob;
 
