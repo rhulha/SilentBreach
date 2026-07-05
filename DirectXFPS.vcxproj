@@ -68,7 +68,9 @@
       <AdditionalDependencies>d3d12.lib;dxgi.lib;d3dcompiler.lib;dxguid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"</Command>
+      <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"
+if not exist "$(OutDir)models" mkdir "$(OutDir)models"
+copy /Y "$(ProjectDir)models\military_mercenary_bandit.glb" "$(OutDir)models\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -90,7 +92,9 @@
       <AdditionalDependencies>d3d12.lib;dxgi.lib;d3dcompiler.lib;dxguid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"</Command>
+      <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"
+if not exist "$(OutDir)models" mkdir "$(OutDir)models"
+copy /Y "$(ProjectDir)models\military_mercenary_bandit.glb" "$(OutDir)models\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -103,6 +107,7 @@
     <ClCompile Include="src\ScreenCapture.cpp" />
     <ClCompile Include="src\Heightmap.cpp" />
     <ClCompile Include="src\Audio.cpp" />
+    <ClCompile Include="src\ModelLoader.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Window.h" />
@@ -114,6 +119,7 @@
     <ClInclude Include="src\ScreenCapture.h" />
     <ClInclude Include="src\Heightmap.h" />
     <ClInclude Include="src\Audio.h" />
+    <ClInclude Include="src\ModelLoader.h" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="shaders\VS.hlsl">

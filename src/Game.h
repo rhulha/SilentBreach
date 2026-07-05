@@ -35,6 +35,7 @@ public:
 private:
     void createTerrain();
     void createTrees();
+    void createEnemies();
     void createSky();
     void createWeapon();
     void createHud();

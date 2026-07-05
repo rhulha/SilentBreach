@@ -1,5 +1,6 @@
 #include "Game.h"
 #include "TextureGen.h"
+#include "ModelLoader.h"
 #include <fstream>
 #include <cmath>
 #include <algorithm>
@@ -156,6 +157,8 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: terrain created");
     createTrees();
     GameLogToFile("Game constructor: trees created");
+    createEnemies();
+    GameLogToFile("Game constructor: enemies created");
     createSky();
     GameLogToFile("Game constructor: sky created");
     createWeapon();
@@ -344,7 +347,7 @@ void Game::createTerrain() {
 void Game::createTrees() {
     float half = heightmap.worldSize() * 0.5f;
 
-    for (int i = 0; i < 22; i++) {
+    for (int i = 0; i < 390; i++) {
         float x = (hashRand(i * 2 + 1) * 2.0f - 1.0f) * (half - 12.0f);
         float z = (hashRand(i * 2 + 2) * 2.0f - 1.0f) * (half - 12.0f);
         if (x * x + z * z < 100.0f) continue; // keep the spawn area clear
@@ -366,6 +369,84 @@ void Game::createTrees() {
         meshes.push_back(buildMesh(trunkV, trunkI, TextureGen::generateBark(64)));
         meshes.push_back(buildMesh(foliageV, foliageI, TextureGen::generateLeaves(128)));
     }
+}
+
+void Game::createEnemies() {
+    ModelData model;
+    if (!loadGlb("models\\military_mercenary_bandit.glb", model)) {
+        GameLogToFile("createEnemies: failed to load model");
+        return;
+    }
+
+    // Bounding box over all meshes (glTF is right-handed; flip Z into our
+    // left-handed world), used to auto-scale to human height and stand on ground.
+    float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+    for (const ModelMeshData& m : model.meshes) {
+        for (const XMFLOAT3& p : m.positions) {
+            minX = fminf(minX, p.x); maxX = fmaxf(maxX, p.x);
+            minY = fminf(minY, p.y); maxY = fmaxf(maxY, p.y);
+            minZ = fminf(minZ, -p.z); maxZ = fmaxf(maxZ, -p.z);
+        }
+    }
+    float cx = (minX + maxX) * 0.5f, cz = (minZ + maxZ) * 0.5f;
+    float modelHeight = maxY - minY;
+    float scale = modelHeight > 0.001f ? 2.2f / modelHeight : 1.0f;
+
+    XMVECTOR light = XMVector3Normalize(XMVectorSet(0.3f, 0.9f, 0.4f, 0.0f));
+
+    auto pack = [](float r, float g, float b) {
+        auto c = [](float v) { return (uint32_t)std::clamp((int)(v * 255.0f), 0, 255); };
+        return c(r) | (c(g) << 8) | (c(b) << 16) | (255u << 24);
+    };
+
+    const int enemyCount = 3;
+    float half = heightmap.worldSize() * 0.5f;
+
+    for (int e = 0; e < enemyCount; e++) {
+        float ex = (hashRand(e * 2 + 501) * 2.0f - 1.0f) * (half - 16.0f);
+        float ez = (hashRand(e * 2 + 502) * 2.0f - 1.0f) * (half - 16.0f);
+        if (ex * ex + ez * ez < 225.0f) ez += 18.0f; // keep clear of the spawn point
+        float groundY = heightmap.heightAt(ex, ez);
+        float yaw = hashRand(e * 3 + 777) * XM_2PI;
+        float cs = cosf(yaw), sn = sinf(yaw);
+
+        for (const ModelMeshData& m : model.meshes) {
+            std::vector<Vertex> verts;
+            verts.reserve(m.positions.size());
+            for (size_t i = 0; i < m.positions.size(); i++) {
+                float lx = (m.positions[i].x - cx) * scale;
+                float ly = (m.positions[i].y - minY) * scale;
+                float lz = (-m.positions[i].z - cz) * scale;
+                float wx = ex + (lx * cs - lz * sn);
+                float wz = ez + (lx * sn + lz * cs);
+                float wy = groundY + ly;
+
+                float shade = 0.7f;
+                if (i < m.normals.size()) {
+                    float nx = m.normals[i].x, ny = m.normals[i].y, nz = -m.normals[i].z;
+                    float rx = nx * cs - nz * sn, rz = nx * sn + nz * cs;
+                    XMVECTOR n = XMVector3Normalize(XMVectorSet(rx, ny, rz, 0.0f));
+                    float ndotl = XMVectorGetX(XMVector3Dot(n, light));
+                    shade = 0.32f + 0.68f * fmaxf(0.0f, ndotl);
+                }
+                verts.push_back({XMFLOAT3(wx, wy, wz), XMFLOAT2(std::clamp(shade, 0.02f, 0.98f), 0.5f)});
+            }
+
+            // Shading ramp (dark -> base color) indexed by the baked shade value.
+            Texture ramp;
+            ramp.width = 64;
+            ramp.height = 1;
+            ramp.data.resize(64);
+            for (int x = 0; x < 64; x++) {
+                float t = x / 63.0f;
+                ramp.data[x] = pack(m.color.x * t, m.color.y * t, m.color.z * t);
+            }
+
+            meshes.push_back(buildMesh(verts, m.indices, ramp));
+        }
+    }
+
+    GameLogToFile("createEnemies: placed enemies");
 }
 
 void Game::createSky() {
