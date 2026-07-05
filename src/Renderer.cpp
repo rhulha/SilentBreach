@@ -243,9 +243,25 @@ void Renderer::createCommandList() {
     D3D12_CPU_DESCRIPTOR_HANDLE weaponCpuHandle = srvCpuHandle;
     weaponCpuHandle.ptr += srvDescriptorSize;
     device->CreateConstantBufferView(&weaponCbvDesc, weaponCpuHandle);
-    nextSrvIndex = 2; // slots 0 and 1 are the two constant buffer views
 
-    LogToFile("createCommandList: weapon constant buffer created");
+    // Third constant buffer (heap slot 2) for the screen-space HUD.
+    hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &cbDesc,
+        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&hudConstantBuffer));
+    if (FAILED(hr)) {
+        LogToFile("ERROR: CreateCommittedResource for HUD constant buffer failed");
+        throw std::runtime_error("CreateCommittedResource for HUD constant buffer failed");
+    }
+
+    D3D12_CONSTANT_BUFFER_VIEW_DESC hudCbvDesc = {};
+    hudCbvDesc.BufferLocation = hudConstantBuffer->GetGPUVirtualAddress();
+    hudCbvDesc.SizeInBytes = static_cast<UINT>(cbDesc.Width);
+
+    D3D12_CPU_DESCRIPTOR_HANDLE hudCpuHandle = srvCpuHandle;
+    hudCpuHandle.ptr += 2 * srvDescriptorSize;
+    device->CreateConstantBufferView(&hudCbvDesc, hudCpuHandle);
+    nextSrvIndex = 3; // slots 0, 1, 2 are the three constant buffer views
+
+    LogToFile("createCommandList: weapon/HUD constant buffers created");
     LogToFile("createCommandList: done");
 }
 
@@ -446,6 +462,17 @@ void Renderer::updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& 
     weaponConstantBuffer->Map(0, nullptr, &ptr);
     memcpy(ptr, &cb, sizeof(cb));
     weaponConstantBuffer->Unmap(0, nullptr);
+}
+
+void Renderer::updateHudConstantBuffer() {
+    if (!hudConstantBuffer) return;
+
+    // Identity matrices: HUD vertices are supplied directly in clip space.
+    ConstantBuffer cb = {XMMatrixIdentity(), XMMatrixIdentity()};
+    void* ptr;
+    hudConstantBuffer->Map(0, nullptr, &ptr);
+    memcpy(ptr, &cb, sizeof(cb));
+    hudConstantBuffer->Unmap(0, nullptr);
 }
 
 void Renderer::captureCurrentFrame(const std::string& filename) {
@@ -835,5 +862,12 @@ void Renderer::drawIndexedWeapon(ID3D12Resource* vertexBuffer, ID3D12Resource* i
                                  uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     cbvHandle.ptr += srvDescriptorSize;
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture);
+}
+
+void Renderer::drawIndexedHud(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
+                              uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+    D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
+    cbvHandle.ptr += 2 * srvDescriptorSize;
     recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture);
 }

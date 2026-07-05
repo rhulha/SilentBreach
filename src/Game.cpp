@@ -84,6 +84,29 @@ static void appendFlashQuad(std::vector<Vertex>& verts, std::vector<uint32_t>& i
     idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
 }
 
+// Rectangle in clip space. cx/cy/half sizes are given in height-normalized
+// units (so shapes stay square); x is divided by the aspect ratio.
+static void appendRect(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                       float cx, float cy, float hx, float hy, float z, float aspect) {
+    float x0 = (cx - hx) / aspect, x1 = (cx + hx) / aspect;
+    float y0 = cy - hy, y1 = cy + hy;
+    uint32_t base = (uint32_t)verts.size();
+    verts.push_back({XMFLOAT3(x0, y0, z), XMFLOAT2(0, 0)});
+    verts.push_back({XMFLOAT3(x1, y0, z), XMFLOAT2(1, 0)});
+    verts.push_back({XMFLOAT3(x1, y1, z), XMFLOAT2(1, 1)});
+    verts.push_back({XMFLOAT3(x0, y1, z), XMFLOAT2(0, 1)});
+    idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+}
+
+static void appendCrosshair(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                            float halfThick, float len, float gap, float z, float aspect) {
+    float arm = gap + len * 0.5f;
+    appendRect(verts, idx, 0, arm, halfThick, len * 0.5f, z, aspect);  // top
+    appendRect(verts, idx, 0, -arm, halfThick, len * 0.5f, z, aspect); // bottom
+    appendRect(verts, idx, -arm, 0, len * 0.5f, halfThick, z, aspect); // left
+    appendRect(verts, idx, arm, 0, len * 0.5f, halfThick, z, aspect);  // right
+}
+
 static void appendCone(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
                        float cx, float baseY, float cz, float radius, float height, int segments) {
     XMFLOAT3 apex = {cx, baseY + height, cz};
@@ -113,6 +136,8 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: sky created");
     createWeapon();
     GameLogToFile("Game constructor: weapon created");
+    createHud();
+    GameLogToFile("Game constructor: hud created");
     audio.loadWav("sounds\\silenced.wav");
     GameLogToFile("Game constructor: audio loaded");
 
@@ -201,6 +226,12 @@ void Game::render() {
     if (flashTime > 0.0f) {
         renderer.drawIndexedWeapon(flashMesh.vertexBuffer, flashMesh.indexBuffer,
                                    flashMesh.indexCount, flashMesh.vertexCount, flashMesh.textureSRV);
+    }
+
+    // HUD overlay (screen-space), drawn last so it sits on top of everything.
+    renderer.updateHudConstantBuffer();
+    for (Mesh& m : hudMeshes) {
+        renderer.drawIndexedHud(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV);
     }
 
     std::string captureFilename;
@@ -347,4 +378,21 @@ void Game::createWeapon() {
         appendFlashQuad(fv, fi, mx, my, mz + i * 0.002f, i * (XM_PI / 3.0f), 0.13f, 0.04f);
     }
     flashMesh = buildMesh(fv, fi, TextureGen::generateMuzzleFlash(64));
+}
+
+void Game::createHud() {
+    const float aspect = 16.0f / 9.0f;
+    const float halfThick = 0.004f, len = 0.05f, gap = 0.016f;
+
+    // Dark outline first (slightly larger, drawn just behind), then the white
+    // crosshair on top so it reads on any background. Smaller z draws in front.
+    std::vector<Vertex> ov;
+    std::vector<uint32_t> oi;
+    appendCrosshair(ov, oi, halfThick + 0.0025f, len + 0.005f, gap, 0.001f, aspect);
+    hudMeshes.push_back(buildMesh(ov, oi, TextureGen::generateSolid(4, 0xFF000000)));
+
+    std::vector<Vertex> cv;
+    std::vector<uint32_t> ci;
+    appendCrosshair(cv, ci, halfThick, len, gap, 0.0f, aspect);
+    hudMeshes.push_back(buildMesh(cv, ci, TextureGen::generateSolid(4, 0xFFFFFFFF)));
 }

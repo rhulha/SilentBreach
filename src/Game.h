@@ -37,6 +37,7 @@ private:
     void createTrees();
     void createSky();
     void createWeapon();
+    void createHud();
     Mesh buildMesh(const std::vector<Vertex>& verts,
                    const std::vector<uint32_t>& indices,
                    Texture texture);
@@ -51,6 +52,7 @@ private:
 
     Mesh weaponMesh;
     Mesh flashMesh;
+    std::vector<Mesh> hudMeshes;
     float fireCooldown = 0.0f;
     float recoilTime = 0.0f;
     float flashTime = 0.0f;
