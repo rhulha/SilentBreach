@@ -9,8 +9,7 @@ if not exist "bin\Debug\DirectXFPS.exe" (
     exit /b 1
 )
 
-cd bin\Debug
-DirectXFPS.exe 2>&1
+bin\Debug\DirectXFPS.exe 2>&1
 set exitcode=%errorlevel%
 
 echo.
@@ -19,4 +18,4 @@ if %exitcode% neq 0 (
     echo ERROR: Application crashed or exited with error
 )
 
-pause
+rem pause

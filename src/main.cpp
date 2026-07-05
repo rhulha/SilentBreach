@@ -31,6 +31,12 @@ LRESULT CALLBACK Window::windowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             pThis->shouldClose = true;
             PostQuitMessage(0);
             return 0;
+        case WM_SETFOCUS:
+            pThis->captureMouse();
+            return 0;
+        case WM_KILLFOCUS:
+            pThis->releaseMouse();
+            return 0;
     }
 
     return DefWindowProc(hwnd, msg, wparam, lparam);
@@ -77,23 +83,36 @@ bool Window::processMessages() {
     return !shouldClose;
 }
 
+void Window::captureMouse() {
+    RECT rect;
+    GetClientRect(hwnd, &rect);
+    POINT tl = {rect.left, rect.top};
+    POINT br = {rect.right, rect.bottom};
+    ClientToScreen(hwnd, &tl);
+    ClientToScreen(hwnd, &br);
+    RECT clip = {tl.x, tl.y, br.x, br.y};
+    ClipCursor(&clip);
+    while (ShowCursor(FALSE) >= 0) {}
+}
+
+void Window::releaseMouse() {
+    ClipCursor(nullptr);
+    while (ShowCursor(TRUE) < 0) {}
+}
+
 void Window::toggleFullscreen() {
     DWORD style = GetWindowLong(hwnd, GWL_STYLE);
     if (isFullscreen) {
         SetWindowLong(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
         SetWindowPlacement(hwnd, &windowPlacement);
-        ClipCursor(nullptr);
-        ShowCursor(TRUE);
         isFullscreen = false;
     } else {
         GetWindowPlacement(hwnd, &windowPlacement);
         SetWindowLong(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
         SetWindowPos(hwnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_FRAMECHANGED);
-        RECT rect = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-        ClipCursor(&rect);
-        ShowCursor(FALSE);
         isFullscreen = true;
     }
+    captureMouse();
 }
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
@@ -118,6 +137,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
         g_debugLog << "Registering window..." << std::endl << std::flush;
         input.registerWindow(window.getHandle());
+        window.captureMouse();
         g_debugLog << "Window registered, entering game loop" << std::endl << std::flush;
 
         auto lastTime = std::chrono::high_resolution_clock::now();

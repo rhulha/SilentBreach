@@ -217,8 +217,8 @@ Texture generateGunmetal(int size) {
         for (int x = 0; x < size; x++) {
             float t = (float)y / size;
             float n = valueNoise((float)x * 0.5f, (float)y * 0.5f) * 0.10f - 0.05f;
-            int shade = (int)(lerp(188, 46, t) + n * 255);
-            tex.data[y * size + x] = rgba(shade, shade, shade + 6);
+            int shade = (int)(lerp(92, 30, t) + n * 160);
+            tex.data[y * size + x] = rgba(shade, shade, shade + 5);
         }
     }
     return tex;

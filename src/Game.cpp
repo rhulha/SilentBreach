@@ -113,6 +113,8 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: sky created");
     createWeapon();
     GameLogToFile("Game constructor: weapon created");
+    audio.loadWav("sounds\\silenced.wav");
+    GameLogToFile("Game constructor: audio loaded");
 
     float ground = heightmap.heightAt(0.0f, 0.0f);
     camera.setPosition(XMVectorSet(0.0f, ground + eyeHeight, 0.0f, 1.0f));
@@ -164,6 +166,7 @@ void Game::update(float dt, const Input& input) {
         fireCooldown = fireRate;
         recoilTime = recoilDuration;
         flashTime = flashDuration;
+        audio.play();
     }
     fireCooldown -= dt;
     recoilTime -= dt;

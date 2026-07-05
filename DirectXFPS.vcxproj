@@ -67,6 +67,9 @@
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <AdditionalDependencies>d3d12.lib;dxgi.lib;d3dcompiler.lib;dxguid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <PostBuildEvent>
+      <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -86,6 +89,9 @@
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalDependencies>d3d12.lib;dxgi.lib;d3dcompiler.lib;dxguid.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <PostBuildEvent>
+      <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"</Command>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\main.cpp" />
@@ -96,6 +102,7 @@
     <ClCompile Include="src\TextureGen.cpp" />
     <ClCompile Include="src\ScreenCapture.cpp" />
     <ClCompile Include="src\Heightmap.cpp" />
+    <ClCompile Include="src\Audio.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Window.h" />
@@ -106,6 +113,7 @@
     <ClInclude Include="src\TextureGen.h" />
     <ClInclude Include="src\ScreenCapture.h" />
     <ClInclude Include="src\Heightmap.h" />
+    <ClInclude Include="src\Audio.h" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="shaders\VS.hlsl">

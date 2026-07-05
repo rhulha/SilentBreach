@@ -5,6 +5,7 @@
 #include "ScreenCapture.h"
 #include "Heightmap.h"
 #include "TextureGen.h"
+#include "Audio.h"
 #include <directxmath.h>
 #include <vector>
 
@@ -43,6 +44,7 @@ private:
     Renderer& renderer;
     Camera camera;
     ScreenCapture screenCapture;
+    Audio audio;
     Heightmap heightmap;
     std::vector<Mesh> meshes;
     std::vector<Tree> trees;

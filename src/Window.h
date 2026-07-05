@@ -9,6 +9,8 @@ public:
 
     bool processMessages();
     void toggleFullscreen();
+    void captureMouse();
+    void releaseMouse();
     HWND getHandle() const { return hwnd; }
     int getWidth() const { return width; }
     int getHeight() const { return height; }

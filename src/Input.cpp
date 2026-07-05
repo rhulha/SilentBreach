@@ -8,7 +8,7 @@ void Input::registerWindow(HWND hwnd) {
     RAWINPUTDEVICE rid;
     rid.usUsagePage = 0x01;
     rid.usUsage = 0x02;
-    rid.dwFlags = RIDEV_INPUTSINK;
+    rid.dwFlags = 0; // receive mouse input only while the window is focused
     rid.hwndTarget = hwnd;
     RegisterRawInputDevices(&rid, 1, sizeof(rid));
 }
