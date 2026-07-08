@@ -209,9 +209,36 @@ void Game::update(float dt, const Input& input) {
     px = std::clamp(px, -limit, limit);
     pz = std::clamp(pz, -limit, limit);
 
-    // Always stand above the heightmap.
-    float ground = heightmap.heightAt(px, pz);
-    camera.setPosition(XMVectorSet(px, ground + eyeHeight, pz, 1.0f));
+    // Jumping and gravity. Space launches the player when grounded; the eye
+    // position falls under gravity until it lands back on the heightmap.
+    float groundEye = heightmap.heightAt(px, pz) + eyeHeight;
+    if (input.isKeyPressed(VK_SPACE) && onGround) {
+        verticalVelocity = jumpSpeed;
+        onGround = false;
+    }
+    verticalVelocity -= gravity * dt;
+    float py = XMVectorGetY(pos) + verticalVelocity * dt;
+    if (py <= groundEye) {
+        py = groundEye;
+        verticalVelocity = 0.0f;
+        onGround = true;
+    }
+    camera.setPosition(XMVectorSet(px, py, pz, 1.0f));
+
+    // Enemies turn to face the player and walk toward them, stopping just short.
+    for (Enemy& en : enemies) {
+        float dx = px - en.x;
+        float dz = pz - en.z;
+        float dist = sqrtf(dx * dx + dz * dz);
+        if (dist > 1e-4f) {
+            en.yaw = atan2f(dx, dz); // model forward (+Z at yaw 0) points at the player
+            if (dist > enemyStopDistance) {
+                float step = enemySpeed * dt;
+                en.x += dx / dist * step;
+                en.z += dz / dist * step;
+            }
+        }
+    }
 
     // Reloading: refills the magazine from the reserve when the animation ends.
     bool reloading = reloadTime > 0.0f;
@@ -250,6 +277,8 @@ void Game::update(float dt, const Input& input) {
     flashTime -= dt;
     if (flashTime < 0.0f) flashTime = 0.0f;
 
+    enemyAnimTime += dt;
+
     screenCapture.update(dt);
 }
 
@@ -277,9 +306,13 @@ void Game::render() {
                              treeFoliageMesh.indexCount, treeFoliageMesh.vertexCount, treeFoliageMesh.textureSRV, model);
     }
 
-    // Instanced enemies: shared base meshes drawn per placement matrix.
-    for (const XMFLOAT4X4& inst : enemyInstances) {
-        XMMATRIX model = XMLoadFloat4x4(&inst);
+    // Instanced enemies: shared skinned meshes, re-posed once then drawn per
+    // placement matrix built from each enemy's current position/facing.
+    updateEnemySkinning();
+    for (size_t i = 0; i < enemies.size(); i++) {
+        float gy = heightmap.heightAt(enemies[i].x, enemies[i].z);
+        XMMATRIX model = XMMatrixRotationY(enemies[i].yaw) *
+                         XMMatrixTranslation(enemies[i].x, gy, enemies[i].z);
         for (Mesh& part : enemyParts) {
             renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
                                  part.vertexCount, part.textureSRV, model);
@@ -394,64 +427,60 @@ void Game::createTrees() {
 }
 
 void Game::createEnemies() {
-    ModelData model;
-    if (!loadGlb("models\\military_mercenary_bandit.glb", model)) {
-        GameLogToFile("createEnemies: failed to load model");
+    if (!loadSkinnedGlb("models\\soldier.glb", enemyModel)) {
+        GameLogToFile("createEnemies: failed to load skinned model");
         return;
     }
+    enemyAnimIndex = enemyModel.findAnimation("Walk");
 
-    // Bounding box over all meshes (glTF is right-handed; flip Z into our
-    // left-handed world), used to auto-scale to human height and stand on ground.
+    // Bounding box of the *skinned* bind pose (so the fit matches what's drawn
+    // each frame regardless of the skeleton's root transform). glTF is
+    // right-handed, so Z is flipped into our left-handed world.
+    std::vector<GltfMat> globals, jointMats;
+    std::vector<XMFLOAT3> pos, nrm;
+    poseAnimation(enemyModel, -1, 0.0f, globals);
     float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f, minZ = 1e9f, maxZ = -1e9f;
-    for (const ModelMeshData& m : model.meshes) {
-        for (const XMFLOAT3& p : m.positions) {
+    for (const SkinnedMesh& m : enemyModel.meshes) {
+        buildJointMatrices(enemyModel, m.skin, globals, jointMats);
+        skinMesh(m, jointMats, pos, nrm);
+        for (const XMFLOAT3& p : pos) {
             minX = fminf(minX, p.x); maxX = fmaxf(maxX, p.x);
             minY = fminf(minY, p.y); maxY = fmaxf(maxY, p.y);
             minZ = fminf(minZ, -p.z); maxZ = fmaxf(maxZ, -p.z);
         }
     }
-    float cx = (minX + maxX) * 0.5f, cz = (minZ + maxZ) * 0.5f;
+    enemyCx = (minX + maxX) * 0.5f;
+    enemyCz = (minZ + maxZ) * 0.5f;
+    enemyMinY = minY;
     float modelHeight = maxY - minY;
-    float scale = modelHeight > 0.001f ? 2.2f / modelHeight : 1.0f;
-
-    XMVECTOR light = XMVector3Normalize(XMVectorSet(0.3f, 0.9f, 0.4f, 0.0f));
+    enemyScale = modelHeight > 0.001f ? 2.2f / modelHeight : 1.0f;
 
     auto pack = [](float r, float g, float b) {
         auto c = [](float v) { return (uint32_t)std::clamp((int)(v * 255.0f), 0, 255); };
         return c(r) | (c(g) << 8) | (c(b) << 16) | (255u << 24);
     };
 
-    // Build the model once in local space: feet at y=0, centered on origin,
-    // scaled to human height, Z-flipped into our left-handed world. Lighting is
-    // baked into uv.x (there are no per-vertex normals on the GPU).
-    for (const ModelMeshData& m : model.meshes) {
-        std::vector<Vertex> verts;
-        verts.reserve(m.positions.size());
-        for (size_t i = 0; i < m.positions.size(); i++) {
-            float lx = (m.positions[i].x - cx) * scale;
-            float ly = (m.positions[i].y - minY) * scale;
-            float lz = (-m.positions[i].z - cz) * scale;
+    // One dynamic vertex buffer per mesh (re-skinned every frame in
+    // updateEnemySkinning) plus a static index buffer and a shading ramp keyed
+    // to the material color. Lighting is baked into uv.x (no GPU normals).
+    for (const SkinnedMesh& sm : enemyModel.meshes) {
+        Mesh part;
+        part.vertexBuffer = renderer.createDynamicBuffer(sm.vertices.size() * sizeof(Vertex)).Detach();
+        part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t)).Detach();
+        part.vertexCount = (uint32_t)sm.vertices.size();
+        part.indexCount = (uint32_t)sm.indices.size();
 
-            float shade = 0.7f;
-            if (i < m.normals.size()) {
-                XMVECTOR n = XMVector3Normalize(
-                    XMVectorSet(m.normals[i].x, m.normals[i].y, -m.normals[i].z, 0.0f));
-                float ndotl = XMVectorGetX(XMVector3Dot(n, light));
-                shade = 0.32f + 0.68f * fmaxf(0.0f, ndotl);
-            }
-            verts.push_back({XMFLOAT3(lx, ly, lz), XMFLOAT2(std::clamp(shade, 0.02f, 0.98f), 0.5f)});
-        }
-
-        // Shading ramp (dark -> base color) indexed by the baked shade value.
         Texture ramp;
         ramp.width = 64;
         ramp.height = 1;
         ramp.data.resize(64);
         for (int x = 0; x < 64; x++) {
             float t = x / 63.0f;
-            ramp.data[x] = pack(m.color.x * t, m.color.y * t, m.color.z * t);
+            ramp.data[x] = pack(sm.color.x * t, sm.color.y * t, sm.color.z * t);
         }
-        enemyParts.push_back(buildMesh(verts, m.indices, ramp));
+        part.texture = renderer.createTexture(ramp.data.data(), ramp.width, ramp.height).Detach();
+        part.textureSRV = renderer.createTextureSRV(part.texture);
+        enemyParts.push_back(part);
     }
 
     const int enemyCount = 3;
@@ -460,15 +489,41 @@ void Game::createEnemies() {
         float ex = (hashRand(e * 2 + 501) * 2.0f - 1.0f) * (half - 16.0f);
         float ez = (hashRand(e * 2 + 502) * 2.0f - 1.0f) * (half - 16.0f);
         if (ex * ex + ez * ez < 225.0f) ez += 18.0f; // keep clear of the spawn point
-        float groundY = heightmap.heightAt(ex, ez);
-        float yaw = hashRand(e * 3 + 777) * XM_2PI;
-        XMMATRIX mtx = XMMatrixRotationY(yaw) * XMMatrixTranslation(ex, groundY, ez);
-        XMFLOAT4X4 f;
-        XMStoreFloat4x4(&f, mtx);
-        enemyInstances.push_back(f);
+        enemies.push_back({ex, ez, hashRand(e * 3 + 777) * XM_2PI});
     }
 
     GameLogToFile("createEnemies: placed enemies");
+}
+
+// Poses the soldier's skeleton for the current animation time and blends the
+// vertices on the CPU into each part's dynamic vertex buffer. All instances
+// share this one posed mesh (drawn per placement matrix), so it runs once.
+void Game::updateEnemySkinning() {
+    if (enemyParts.empty()) return;
+
+    std::vector<GltfMat> globals, jointMats;
+    poseAnimation(enemyModel, enemyAnimIndex, enemyAnimTime, globals);
+
+    XMVECTOR light = XMVector3Normalize(XMVectorSet(0.3f, 0.9f, 0.4f, 0.0f));
+    std::vector<XMFLOAT3> pos, nrm;
+    std::vector<Vertex> verts;
+    for (size_t mi = 0; mi < enemyModel.meshes.size(); mi++) {
+        const SkinnedMesh& sm = enemyModel.meshes[mi];
+        buildJointMatrices(enemyModel, sm.skin, globals, jointMats);
+        skinMesh(sm, jointMats, pos, nrm);
+
+        verts.resize(pos.size());
+        for (size_t i = 0; i < pos.size(); i++) {
+            float lx = (pos[i].x - enemyCx) * enemyScale;
+            float ly = (pos[i].y - enemyMinY) * enemyScale;
+            float lz = (-pos[i].z - enemyCz) * enemyScale;
+            XMVECTOR n = XMVector3Normalize(XMVectorSet(nrm[i].x, nrm[i].y, -nrm[i].z, 0.0f));
+            float ndotl = XMVectorGetX(XMVector3Dot(n, light));
+            float shade = 0.32f + 0.68f * fmaxf(0.0f, ndotl);
+            verts[i] = {XMFLOAT3(lx, ly, lz), XMFLOAT2(std::clamp(shade, 0.02f, 0.98f), 0.5f)};
+        }
+        renderer.updateDynamicBuffer(enemyParts[mi].vertexBuffer, verts.data(), verts.size() * sizeof(Vertex));
+    }
 }
 
 void Game::createSky() {

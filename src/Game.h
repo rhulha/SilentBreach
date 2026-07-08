@@ -6,6 +6,7 @@
 #include "Heightmap.h"
 #include "TextureGen.h"
 #include "Audio.h"
+#include "ModelLoader.h"
 #include <directxmath.h>
 #include <vector>
 
@@ -24,6 +25,11 @@ struct Tree {
     float x, z;
 };
 
+struct Enemy {
+    float x, z;    // world position on the terrain
+    float yaw;     // facing (radians); model forward is +Z at yaw 0
+};
+
 class Game {
 public:
     Game(Renderer& renderer);
@@ -39,6 +45,7 @@ private:
     void createSky();
     void createWeapon();
     void createHud();
+    void updateEnemySkinning();
     void drawHudText();
     Mesh buildMesh(const std::vector<Vertex>& verts,
                    const std::vector<uint32_t>& indices,
@@ -56,8 +63,14 @@ private:
     Mesh treeFoliageMesh;
     std::vector<XMFLOAT4X4> treeInstances; // per-tree model matrices
 
-    std::vector<Mesh> enemyParts;          // base model meshes, reused per instance
-    std::vector<XMFLOAT4X4> enemyInstances;
+    std::vector<Mesh> enemyParts;          // skinned meshes, re-posed into dynamic VBs each frame
+    std::vector<Enemy> enemies;            // per-enemy AI state
+    SkinnedModel enemyModel;               // source geometry + skeleton + animations
+    int enemyAnimIndex = -1;
+    float enemyAnimTime = 0.0f;
+    float enemyScale = 1.0f, enemyCx = 0.0f, enemyCz = 0.0f, enemyMinY = 0.0f;
+    const float enemySpeed = 3.0f;
+    const float enemyStopDistance = 2.5f;
 
     Mesh weaponMesh;
     Mesh flashMesh;
@@ -72,7 +85,12 @@ private:
     int reserveAmmo = 48;
     float reloadTime = 0.0f;
 
+    float verticalVelocity = 0.0f;
+    bool onGround = true;
+
     const float eyeHeight = 1.7f;
+    const float jumpSpeed = 6.0f;
+    const float gravity = 18.0f;
     const float treeRadius = 1.4f;
     const float fireRate = 0.18f;
     const float recoilDuration = 0.12f;
