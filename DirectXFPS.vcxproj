@@ -122,6 +122,8 @@ copy /Y "$(ProjectDir)models\soldier.glb" "$(OutDir)models\"</Command>
     <ClInclude Include="src\Heightmap.h" />
     <ClInclude Include="src\Audio.h" />
     <ClInclude Include="src\ModelLoader.h" />
+    <ClInclude Include="src\cgltf.h" />
+    <ClInclude Include="src\stb_image.h" />
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="shaders\VS.hlsl">

@@ -460,9 +460,20 @@ void Game::createEnemies() {
         return c(r) | (c(g) << 8) | (c(b) << 16) | (255u << 24);
     };
 
+    // Upload the decoded base-color textures once; parts share them by index.
+    std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> imageSRVs(enemyModel.images.size());
+    std::vector<bool> imageValid(enemyModel.images.size(), false);
+    for (size_t i = 0; i < enemyModel.images.size(); i++) {
+        const GltfImage& im = enemyModel.images[i];
+        if (im.pixels.empty()) continue;
+        ID3D12Resource* tex = renderer.createTexture(im.pixels.data(), im.width, im.height).Detach();
+        imageSRVs[i] = renderer.createTextureSRV(tex);
+        imageValid[i] = true;
+    }
+
     // One dynamic vertex buffer per mesh (re-skinned every frame in
-    // updateEnemySkinning) plus a static index buffer and a shading ramp keyed
-    // to the material color. Lighting is baked into uv.x (no GPU normals).
+    // updateEnemySkinning) plus a static index buffer. Each part samples its
+    // material's base-color texture, or a solid base-color fallback.
     for (const SkinnedMesh& sm : enemyModel.meshes) {
         Mesh part;
         part.vertexBuffer = renderer.createDynamicBuffer(sm.vertices.size() * sizeof(Vertex)).Detach();
@@ -470,16 +481,13 @@ void Game::createEnemies() {
         part.vertexCount = (uint32_t)sm.vertices.size();
         part.indexCount = (uint32_t)sm.indices.size();
 
-        Texture ramp;
-        ramp.width = 64;
-        ramp.height = 1;
-        ramp.data.resize(64);
-        for (int x = 0; x < 64; x++) {
-            float t = x / 63.0f;
-            ramp.data[x] = pack(sm.color.x * t, sm.color.y * t, sm.color.z * t);
+        if (sm.imageIndex >= 0 && sm.imageIndex < (int)imageValid.size() && imageValid[sm.imageIndex]) {
+            part.textureSRV = imageSRVs[sm.imageIndex];
+        } else {
+            uint32_t solid = pack(sm.color.x, sm.color.y, sm.color.z);
+            part.texture = renderer.createTexture(&solid, 1, 1).Detach();
+            part.textureSRV = renderer.createTextureSRV(part.texture);
         }
-        part.texture = renderer.createTexture(ramp.data.data(), ramp.width, ramp.height).Detach();
-        part.textureSRV = renderer.createTextureSRV(part.texture);
         enemyParts.push_back(part);
     }
 
@@ -504,7 +512,6 @@ void Game::updateEnemySkinning() {
     std::vector<GltfMat> globals, jointMats;
     poseAnimation(enemyModel, enemyAnimIndex, enemyAnimTime, globals);
 
-    XMVECTOR light = XMVector3Normalize(XMVectorSet(0.3f, 0.9f, 0.4f, 0.0f));
     std::vector<XMFLOAT3> pos, nrm;
     std::vector<Vertex> verts;
     for (size_t mi = 0; mi < enemyModel.meshes.size(); mi++) {
@@ -514,13 +521,12 @@ void Game::updateEnemySkinning() {
 
         verts.resize(pos.size());
         for (size_t i = 0; i < pos.size(); i++) {
+            // Center/scale to human height and Z-flip into our left-handed
+            // world; UVs pass through to sample the base-color texture (unlit).
             float lx = (pos[i].x - enemyCx) * enemyScale;
             float ly = (pos[i].y - enemyMinY) * enemyScale;
             float lz = (-pos[i].z - enemyCz) * enemyScale;
-            XMVECTOR n = XMVector3Normalize(XMVectorSet(nrm[i].x, nrm[i].y, -nrm[i].z, 0.0f));
-            float ndotl = XMVectorGetX(XMVector3Dot(n, light));
-            float shade = 0.32f + 0.68f * fmaxf(0.0f, ndotl);
-            verts[i] = {XMFLOAT3(lx, ly, lz), XMFLOAT2(std::clamp(shade, 0.02f, 0.98f), 0.5f)};
+            verts[i] = {XMFLOAT3(lx, ly, lz), sm.vertices[i].uv};
         }
         renderer.updateDynamicBuffer(enemyParts[mi].vertexBuffer, verts.data(), verts.size() * sizeof(Vertex));
     }

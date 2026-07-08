@@ -5,25 +5,10 @@
 #include <string>
 #include <cstdint>
 
-// Minimal glTF-binary (.glb) loader: extracts per-mesh geometry (positions,
-// normals, indices) with node transforms baked in, plus each material's base
-// color. Only what this project needs — no image/animation/skin support.
-struct ModelMeshData {
-    std::vector<DirectX::XMFLOAT3> positions;
-    std::vector<DirectX::XMFLOAT3> normals;
-    std::vector<uint32_t> indices;
-    DirectX::XMFLOAT3 color = {0.8f, 0.8f, 0.8f};
-};
-
-struct ModelData {
-    std::vector<ModelMeshData> meshes;
-};
-
-bool loadGlb(const std::string& relativePath, ModelData& out);
-
 // ---------------------------------------------------------------------------
-// Skinned (skeletal-animation) loading. glTF stores vertices in bind-pose mesh
-// space plus, per vertex, up to four influencing joints and their weights. An
+// Skinned (skeletal-animation) glTF-binary loading, built on cgltf (parsing)
+// and stb_image (texture decode). glTF stores vertices in bind-pose mesh space
+// plus, per vertex, up to four influencing joints and their weights. An
 // animation drives node transforms; the CPU skinner below poses the skeleton
 // and blends the vertices each frame. Matrices are column-major (glTF order).
 // ---------------------------------------------------------------------------
@@ -32,6 +17,7 @@ using GltfMat = std::array<float, 16>;
 struct SkinnedVertex {
     DirectX::XMFLOAT3 position;      // bind-pose, mesh space (glTF right-handed)
     DirectX::XMFLOAT3 normal;
+    DirectX::XMFLOAT2 uv;            // TEXCOORD_0
     uint16_t joints[4] = {0, 0, 0, 0}; // indices into the mesh's skin.joints
     float weights[4] = {0, 0, 0, 0};
 };
@@ -39,8 +25,15 @@ struct SkinnedVertex {
 struct SkinnedMesh {
     std::vector<SkinnedVertex> vertices;
     std::vector<uint32_t> indices;
-    DirectX::XMFLOAT3 color = {0.8f, 0.8f, 0.8f};
+    DirectX::XMFLOAT3 color = {0.8f, 0.8f, 0.8f}; // material base-color factor
     int skin = -1;
+    int imageIndex = -1;            // base-color texture, index into SkinnedModel::images
+};
+
+// A decoded RGBA texture (8 bits/channel, R,G,B,A byte order = R8G8B8A8_UNORM).
+struct GltfImage {
+    int width = 0, height = 0;
+    std::vector<uint32_t> pixels;
 };
 
 struct GltfNode {
@@ -79,7 +72,8 @@ struct SkinnedModel {
     std::vector<GltfNode> nodes;
     std::vector<GltfSkin> skins;
     std::vector<GltfAnimation> animations;
-    std::vector<int> roots; // top-level scene nodes
+    std::vector<GltfImage> images; // decoded base-color textures
+    std::vector<int> roots;        // top-level scene nodes
 
     int findAnimation(const std::string& name) const;
 };
