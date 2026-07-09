@@ -243,6 +243,7 @@ bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
 
             SkinnedMesh sm;
             sm.skin = skinIdx;
+            sm.node = (int)ni;
             sm.vertices.resize(pos->count);
             for (cgltf_size v = 0; v < pos->count; v++) {
                 SkinnedVertex& sv = sm.vertices[v];

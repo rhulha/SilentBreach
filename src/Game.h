@@ -59,9 +59,9 @@ private:
     std::vector<Mesh> meshes; // static world geometry (terrain, sky), identity model
 
     std::vector<Tree> trees;
-    Mesh treeTrunkMesh;                    // one base tree, reused per instance
-    Mesh treeFoliageMesh;
-    std::vector<XMFLOAT4X4> treeInstances; // per-tree model matrices
+    std::vector<std::vector<Mesh>> treeKinds; // parts of each loaded tree GLB, reused per instance
+    std::vector<int> treeKindIndex;           // which kind each instance draws
+    std::vector<XMFLOAT4X4> treeInstances;    // per-tree model matrices
 
     std::vector<Mesh> enemyParts;          // skinned meshes, re-posed into dynamic VBs each frame
     std::vector<Enemy> enemies;            // per-enemy AI state

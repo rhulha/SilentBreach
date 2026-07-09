@@ -19,30 +19,6 @@ static float hashRand(int i) {
     return (n & 0x7fffffff) / float(0x7fffffff);
 }
 
-static void appendBox(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
-                      float cx, float baseY, float cz, float halfW, float height) {
-    float x0 = cx - halfW, x1 = cx + halfW;
-    float y0 = baseY, y1 = baseY + height;
-    float z0 = cz - halfW, z1 = cz + halfW;
-
-    XMFLOAT3 c[8] = {
-        {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1},
-        {x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1},
-    };
-    int faces[6][4] = {
-        {4, 5, 1, 0}, {5, 6, 2, 1}, {6, 7, 3, 2},
-        {7, 4, 0, 3}, {7, 6, 5, 4}, {0, 1, 2, 3},
-    };
-    for (auto& f : faces) {
-        uint32_t base = (uint32_t)verts.size();
-        verts.push_back({c[f[0]], {0, 0}});
-        verts.push_back({c[f[1]], {1, 0}});
-        verts.push_back({c[f[2]], {1, 1}});
-        verts.push_back({c[f[3]], {0, 1}});
-        idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
-    }
-}
-
 // Box with independent half-extents. Each face maps to a fixed row of the
 // gunmetal gradient so up-facing faces look lit and down-facing ones shaded.
 static void appendBoxExt(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
@@ -129,23 +105,6 @@ static void emitText(std::vector<Vertex>& v, std::vector<uint32_t>& idx,
         int g = (c == '/') ? 10 : (c - '0');
         appendGlyphQuad(v, idx, x, yBottom, wx, wy, g);
         x += wx;
-    }
-}
-
-static void appendCone(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
-                       float cx, float baseY, float cz, float radius, float height, int segments) {
-    XMFLOAT3 apex = {cx, baseY + height, cz};
-    for (int s = 0; s < segments; s++) {
-        float a0 = (float)s / segments * XM_2PI;
-        float a1 = (float)(s + 1) / segments * XM_2PI;
-        XMFLOAT3 p0 = {cx + cosf(a0) * radius, baseY, cz + sinf(a0) * radius};
-        XMFLOAT3 p1 = {cx + cosf(a1) * radius, baseY, cz + sinf(a1) * radius};
-
-        uint32_t base = (uint32_t)verts.size();
-        verts.push_back({apex, {0.5f, 0.0f}});
-        verts.push_back({p0, {0.0f, 1.0f}});
-        verts.push_back({p1, {1.0f, 1.0f}});
-        idx.insert(idx.end(), {base, base + 1, base + 2});
     }
 }
 
@@ -297,13 +256,14 @@ void Game::render() {
         }
     }
 
-    // Instanced trees: one base trunk/foliage mesh drawn per placement matrix.
-    for (const XMFLOAT4X4& inst : treeInstances) {
-        XMMATRIX model = XMLoadFloat4x4(&inst);
-        renderer.drawIndexed(treeTrunkMesh.vertexBuffer, treeTrunkMesh.indexBuffer,
-                             treeTrunkMesh.indexCount, treeTrunkMesh.vertexCount, treeTrunkMesh.textureSRV, model);
-        renderer.drawIndexed(treeFoliageMesh.vertexBuffer, treeFoliageMesh.indexBuffer,
-                             treeFoliageMesh.indexCount, treeFoliageMesh.vertexCount, treeFoliageMesh.textureSRV, model);
+    // Instanced trees: each instance redraws its kind's shared base meshes
+    // (branches + leaf cards) with its placement matrix.
+    for (size_t i = 0; i < treeInstances.size(); i++) {
+        XMMATRIX model = XMLoadFloat4x4(&treeInstances[i]);
+        for (Mesh& part : treeKinds[treeKindIndex[i]]) {
+            renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
+                                 part.vertexCount, part.textureSRV, model);
+        }
     }
 
     // Instanced enemies: shared skinned meshes, re-posed once then drawn per
@@ -396,19 +356,111 @@ void Game::createTerrain() {
     meshes.push_back(buildMesh(verts, idx, TextureGen::generateGrass(128)));
 }
 
+// Box-average an RGBA image down until neither side exceeds maxDim. The tree
+// albedos ship at 1-2K but createTexture uploads a single mip, so distant
+// minification would alias and thrash the texture cache at full size.
+static void downsampleToMax(std::vector<uint32_t>& px, int& w, int& h, int maxDim) {
+    while ((w > maxDim || h > maxDim) && w >= 2 && h >= 2) {
+        int nw = w / 2, nh = h / 2;
+        std::vector<uint32_t> out((size_t)nw * nh);
+        for (int y = 0; y < nh; y++) {
+            for (int x = 0; x < nw; x++) {
+                uint32_t sum[4] = {0, 0, 0, 0};
+                for (int sy = 0; sy < 2; sy++) {
+                    for (int sx = 0; sx < 2; sx++) {
+                        uint32_t p = px[(size_t)(y * 2 + sy) * w + (x * 2 + sx)];
+                        for (int c = 0; c < 4; c++) sum[c] += (p >> (c * 8)) & 0xFF;
+                    }
+                }
+                out[(size_t)y * nw + x] = (sum[0] / 4) | (sum[1] / 4 << 8) | (sum[2] / 4 << 16) | (sum[3] / 4 << 24);
+            }
+        }
+        px = std::move(out);
+        w = nw;
+        h = nh;
+    }
+}
+
 void Game::createTrees() {
     float half = heightmap.worldSize() * 0.5f;
 
-    // One base tree built at the local origin (trunk base at y=0); instances
-    // reuse it via per-object model matrices.
-    std::vector<Vertex> trunkV, foliageV;
-    std::vector<uint32_t> trunkI, foliageI;
-    const float trunkH = 3.0f;
-    appendBox(trunkV, trunkI, 0.0f, 0.0f, 0.0f, 0.35f, trunkH);
-    appendCone(foliageV, foliageI, 0.0f, trunkH - 0.8f, 0.0f, 2.3f, 3.6f, 10);
-    appendCone(foliageV, foliageI, 0.0f, trunkH + 1.2f, 0.0f, 1.5f, 3.0f, 10);
-    treeTrunkMesh = buildMesh(trunkV, trunkI, TextureGen::generateBark(64));
-    treeFoliageMesh = buildMesh(foliageV, foliageI, TextureGen::generateLeaves(128));
+    // SeedThree-exported trees (models/tree_*.glb): baked merged meshes in
+    // meters, trunk base at the local origin, bark + alpha-keyed leaf-card
+    // textures embedded. Unskinned, so each mesh is placed by its node's
+    // global transform, Z-flipped into our left-handed world, and normalized
+    // to a common height; instances then reuse the parts via model matrices.
+    const char* files[] = {"models\\tree_oak.glb", "models\\tree_maple.glb", "models\\tree_pine.glb"};
+    for (const char* file : files) {
+        SkinnedModel model;
+        if (!loadSkinnedGlb(file, model)) {
+            GameLogToFile((std::string("createTrees: failed to load ") + file).c_str());
+            continue;
+        }
+
+        std::vector<GltfMat> globals;
+        poseAnimation(model, -1, 0.0f, globals);
+
+        // World-space (glTF) vertices per mesh, plus the model's overall height.
+        std::vector<std::vector<Vertex>> partVerts(model.meshes.size());
+        float maxY = 0.0f;
+        for (size_t mi = 0; mi < model.meshes.size(); mi++) {
+            const SkinnedMesh& sm = model.meshes[mi];
+            const GltfMat& g = globals[sm.node];
+            partVerts[mi].resize(sm.vertices.size());
+            for (size_t i = 0; i < sm.vertices.size(); i++) {
+                const XMFLOAT3& p = sm.vertices[i].position;
+                float wx = g[0] * p.x + g[4] * p.y + g[8] * p.z + g[12];
+                float wy = g[1] * p.x + g[5] * p.y + g[9] * p.z + g[13];
+                float wz = g[2] * p.x + g[6] * p.y + g[10] * p.z + g[14];
+                partVerts[mi][i] = {XMFLOAT3(wx, wy, -wz), sm.vertices[i].uv};
+                maxY = fmaxf(maxY, wy);
+            }
+        }
+        float norm = maxY > 0.001f ? 11.0f / maxY : 1.0f; // all species ~11m before instance scaling
+        for (std::vector<Vertex>& verts : partVerts) {
+            for (Vertex& v : verts) {
+                v.position.x *= norm;
+                v.position.y *= norm;
+                v.position.z *= norm;
+            }
+        }
+
+        // Upload the embedded textures once; parts share them by index.
+        std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> imageSRVs(model.images.size());
+        std::vector<bool> imageValid(model.images.size(), false);
+        for (size_t i = 0; i < model.images.size(); i++) {
+            GltfImage& im = model.images[i];
+            if (im.pixels.empty()) continue;
+            downsampleToMax(im.pixels, im.width, im.height, 512);
+            ID3D12Resource* tex = renderer.createTexture(im.pixels.data(), im.width, im.height).Detach();
+            imageSRVs[i] = renderer.createTextureSRV(tex);
+            imageValid[i] = true;
+        }
+
+        std::vector<Mesh> parts;
+        for (size_t mi = 0; mi < model.meshes.size(); mi++) {
+            const SkinnedMesh& sm = model.meshes[mi];
+            Mesh part;
+            part.vertexBuffer = renderer.createVertexBuffer(partVerts[mi].data(), partVerts[mi].size() * sizeof(Vertex)).Detach();
+            part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t)).Detach();
+            part.vertexCount = (uint32_t)partVerts[mi].size();
+            part.indexCount = (uint32_t)sm.indices.size();
+            if (sm.imageIndex >= 0 && sm.imageIndex < (int)imageValid.size() && imageValid[sm.imageIndex]) {
+                part.textureSRV = imageSRVs[sm.imageIndex];
+            } else {
+                uint32_t solid = 0xFF3A6B4Fu; // ABGR mid-green fallback
+                part.texture = renderer.createTexture(&solid, 1, 1).Detach();
+                part.textureSRV = renderer.createTextureSRV(part.texture);
+            }
+            parts.push_back(part);
+        }
+        treeKinds.push_back(std::move(parts));
+        GameLogToFile((std::string("createTrees: loaded ") + file).c_str());
+    }
+    if (treeKinds.empty()) {
+        GameLogToFile("createTrees: no tree models loaded, level has no trees");
+        return;
+    }
 
     for (int i = 0; i < 390; i++) {
         float x = (hashRand(i * 2 + 1) * 2.0f - 1.0f) * (half - 12.0f);
@@ -417,12 +469,13 @@ void Game::createTrees() {
         trees.push_back({x, z});
 
         float groundY = heightmap.heightAt(x, z) - 0.3f;
-        float s = 0.8f + hashRand(i * 5 + 9) * 0.5f;
+        float s = 0.75f + hashRand(i * 5 + 9) * 0.5f; // ~8-14m trees after the 11m normalization
         float yaw = hashRand(i * 7 + 3) * XM_2PI;
         XMMATRIX m = XMMatrixScaling(s, s, s) * XMMatrixRotationY(yaw) * XMMatrixTranslation(x, groundY, z);
         XMFLOAT4X4 f;
         XMStoreFloat4x4(&f, m);
         treeInstances.push_back(f);
+        treeKindIndex.push_back((int)(hashRand(i * 11 + 4) * (float)treeKinds.size()) % (int)treeKinds.size());
     }
 }
 

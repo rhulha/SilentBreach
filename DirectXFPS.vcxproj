@@ -70,8 +70,7 @@
     <PostBuildEvent>
       <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"
 if not exist "$(OutDir)models" mkdir "$(OutDir)models"
-copy /Y "$(ProjectDir)models\military_mercenary_bandit.glb" "$(OutDir)models\"
-copy /Y "$(ProjectDir)models\soldier.glb" "$(OutDir)models\"</Command>
+copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -95,8 +94,7 @@ copy /Y "$(ProjectDir)models\soldier.glb" "$(OutDir)models\"</Command>
     <PostBuildEvent>
       <Command>xcopy /Y /I /D /E "$(ProjectDir)sounds" "$(OutDir)sounds\"
 if not exist "$(OutDir)models" mkdir "$(OutDir)models"
-copy /Y "$(ProjectDir)models\military_mercenary_bandit.glb" "$(OutDir)models\"
-copy /Y "$(ProjectDir)models\soldier.glb" "$(OutDir)models\"</Command>
+copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
     </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>

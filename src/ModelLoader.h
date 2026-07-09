@@ -27,6 +27,7 @@ struct SkinnedMesh {
     std::vector<uint32_t> indices;
     DirectX::XMFLOAT3 color = {0.8f, 0.8f, 0.8f}; // material base-color factor
     int skin = -1;
+    int node = -1;                  // source node — its global transform places unskinned meshes
     int imageIndex = -1;            // base-color texture, index into SkinnedModel::images
 };
 

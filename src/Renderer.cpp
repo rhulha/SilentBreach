@@ -362,7 +362,9 @@ struct PS_INPUT {
 };
 
 float4 main(PS_INPUT input) : SV_TARGET {
-    return mainTex.Sample(mainSampler, input.uv);
+    float4 color = mainTex.Sample(mainSampler, input.uv);
+    clip(color.a - 0.4f); // alpha-tested cutouts (tree leaf cards); opaque content is unaffected
+    return color;
 }
 )";
 
