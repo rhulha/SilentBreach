@@ -5,12 +5,21 @@ Camera::Camera() = default;
 void Camera::update(float) {
 }
 
-void Camera::move(float forward, float right, float dt) {
+void Camera::move(float forward, float right, float dt, bool grounded) {
     XMVECTOR facing = XMVectorSet(cosf(yaw), 0.0f, sinf(yaw), 0.0f);
     XMVECTOR sideways = XMVectorSet(sinf(yaw), 0.0f, -cosf(yaw), 0.0f);
 
-    position += facing * forward * speed * dt;
-    position += sideways * right * speed * dt;
+    // Momentum: steer the horizontal velocity toward what the keys ask for
+    // instead of teleporting it there, so releasing input coasts to a stop.
+    XMVECTOR desired = (facing * forward + sideways * right) * speed;
+    bool hasInput = forward != 0.0f || right != 0.0f;
+    XMVECTOR dv = desired - velocity;
+    float gap = XMVectorGetX(XMVector3Length(dv));
+    float maxStep = (hasInput ? accel : (grounded ? decelGround : decelAir)) * dt;
+    if (gap <= maxStep || gap < 1e-5f) velocity = desired;
+    else velocity += dv * (maxStep / gap);
+
+    position += velocity * dt;
 }
 
 void Camera::rotate(float pitchDelta, float yawDelta) {

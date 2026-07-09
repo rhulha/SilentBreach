@@ -144,7 +144,7 @@ void Game::update(float dt, const Input& input) {
     if (input.isKeyPressed('A')) right -= 1;
     if (input.isKeyPressed('D')) right += 1;
 
-    camera.move(forward, right, dt);
+    camera.move(forward, right, dt, onGround);
     camera.rotate(-(float)input.getMouseDeltaY(), -(float)input.getMouseDeltaX());
 
     XMVECTOR pos = camera.getPosition();
