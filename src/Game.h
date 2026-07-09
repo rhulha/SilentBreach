@@ -28,6 +28,8 @@ struct Tree {
 struct Enemy {
     float x, z;    // world position on the terrain
     float yaw;     // facing (radians); model forward is +Z at yaw 0
+    int health = 100;
+    float fallTime = 0.0f; // advances once dead, drives the fall-over animation
 };
 
 class Game {
@@ -71,6 +73,9 @@ private:
     float enemyScale = 1.0f, enemyCx = 0.0f, enemyCz = 0.0f, enemyMinY = 0.0f;
     const float enemySpeed = 3.0f;
     const float enemyStopDistance = 2.5f;
+    const int shotDamage = 34;             // 3 body shots with the pistol
+    const float enemyHitRadius = 0.45f;    // body capsule radius
+    const float enemyFallDuration = 0.7f;
 
     Mesh weaponMesh;
     Mesh flashMesh;

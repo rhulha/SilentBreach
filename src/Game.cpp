@@ -7,6 +7,29 @@
 #include <algorithm>
 #include <string>
 
+// Closest-approach test between the aim ray and a vertical body capsule
+// [a,b] with radius r (segment-segment distance, Ericson 5.1.9). Returns the
+// distance along the ray when it passes within r — a hit — else -1.
+static float rayCapsuleHit(FXMVECTOR ro, FXMVECTOR rd, FXMVECTOR a, XMVECTOR b, float r) {
+    const float range = 120.0f; // pistol reach in meters
+    XMVECTOR d1 = XMVectorScale(rd, range);
+    XMVECTOR d2 = XMVectorSubtract(b, a);
+    XMVECTOR rv = XMVectorSubtract(ro, a);
+    float A = range * range;
+    float e = XMVectorGetX(XMVector3Dot(d2, d2));
+    float f = XMVectorGetX(XMVector3Dot(d2, rv));
+    float c = XMVectorGetX(XMVector3Dot(d1, rv));
+    float bb = XMVectorGetX(XMVector3Dot(d1, d2));
+    float denom = A * e - bb * bb;
+    float s = denom > 1e-6f ? std::clamp((bb * f - c * e) / denom, 0.0f, 1.0f) : 0.0f;
+    float t = std::clamp((bb * s + f) / e, 0.0f, 1.0f);
+    s = std::clamp((bb * t - c) / A, 0.0f, 1.0f);
+    XMVECTOR onRay = XMVectorAdd(ro, XMVectorScale(d1, s));
+    XMVECTOR onBody = XMVectorAdd(a, XMVectorScale(d2, t));
+    float dist = XMVectorGetX(XMVector3Length(XMVectorSubtract(onRay, onBody)));
+    return dist <= r ? s * range : -1.0f;
+}
+
 Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: start");
     camera.setAspectRatio(16.0f / 9.0f);
@@ -85,6 +108,10 @@ void Game::update(float dt, const Input& input) {
 
     // Enemies turn to face the player and walk toward them, stopping just short.
     for (Enemy& en : enemies) {
+        if (en.health <= 0) {
+            en.fallTime += dt; // corpses only advance their fall animation
+            continue;
+        }
         float dx = px - en.x;
         float dz = pz - en.z;
         float dist = sqrtf(dx * dx + dz * dz);
@@ -125,6 +152,28 @@ void Game::update(float dt, const Input& input) {
             flashTime = flashDuration;
             audio.play();
             magAmmo--;
+
+            // Hit-scan: the nearest living enemy whose body capsule crosses
+            // the aim ray takes the shot.
+            XMVECTOR ro = camera.getPosition();
+            XMVECTOR rd = camera.getForward();
+            int hit = -1;
+            float hitT = 1e9f;
+            for (size_t i = 0; i < enemies.size(); i++) {
+                if (enemies[i].health <= 0) continue;
+                float gy = heightmap.heightAt(enemies[i].x, enemies[i].z);
+                XMVECTOR a = XMVectorSet(enemies[i].x, gy + 0.4f, enemies[i].z, 1.0f);
+                XMVECTOR b = XMVectorSet(enemies[i].x, gy + 1.9f, enemies[i].z, 1.0f);
+                float t = rayCapsuleHit(ro, rd, a, b, enemyHitRadius);
+                if (t >= 0.0f && t < hitT) {
+                    hitT = t;
+                    hit = (int)i;
+                }
+            }
+            if (hit >= 0) {
+                enemies[hit].health -= shotDamage;
+                if (enemies[hit].health <= 0) GameLogToFile("enemy down");
+            }
         } else if (reserveAmmo > 0) {
             reloadTime = reloadDuration; // auto-reload on an empty magazine
         }
@@ -179,9 +228,15 @@ void Game::render() {
     // placement matrix built from each enemy's current position/facing.
     updateEnemySkinning();
     for (size_t i = 0; i < enemies.size(); i++) {
-        float gy = heightmap.heightAt(enemies[i].x, enemies[i].z);
-        XMMATRIX model = XMMatrixRotationY(enemies[i].yaw) *
-                         XMMatrixTranslation(enemies[i].x, gy, enemies[i].z);
+        const Enemy& en = enemies[i];
+        float gy = heightmap.heightAt(en.x, en.z);
+        XMMATRIX model = XMMatrixRotationY(en.yaw) * XMMatrixTranslation(en.x, gy, en.z);
+        if (en.health <= 0) {
+            // Dead: tip backward around the feet, easing in, then stay down
+            // (stopped just shy of flat to avoid z-fighting with the terrain).
+            float p = fminf(en.fallTime / enemyFallDuration, 1.0f);
+            model = XMMatrixRotationX(-(XM_PIDIV2 - 0.06f) * p * p) * model;
+        }
         for (Mesh& part : enemyParts) {
             renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
                                  part.vertexCount, part.textureSRV, model);
