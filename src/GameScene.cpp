@@ -1,0 +1,286 @@
+// Static scene construction: terrain, trees, sky, and the first-person weapon.
+// Everything here runs once from the Game constructor, recording GPU uploads
+// onto the renderer's open command list (executed by finishInitialization).
+#include "Game.h"
+#include "GameInternal.h"
+#include "TextureGen.h"
+#include "ModelLoader.h"
+#include <cmath>
+#include <string>
+
+// Box with independent half-extents. Each face maps to a fixed row of the
+// gunmetal gradient so up-facing faces look lit and down-facing ones shaded.
+static void appendBoxExt(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                         float cx, float cy, float cz, float hx, float hy, float hz) {
+    float x0 = cx - hx, x1 = cx + hx;
+    float y0 = cy - hy, y1 = cy + hy;
+    float z0 = cz - hz, z1 = cz + hz;
+    XMFLOAT3 c[8] = {
+        {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1},
+        {x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1},
+    };
+    struct F { int a, b, c, d; float shade; };
+    F faces[6] = {
+        {4, 5, 6, 7, 0.10f}, // top
+        {3, 2, 1, 0, 0.90f}, // bottom
+        {7, 6, 2, 3, 0.42f}, // +z
+        {5, 4, 0, 1, 0.60f}, // -z
+        {6, 5, 1, 2, 0.46f}, // +x
+        {4, 7, 3, 0, 0.56f}, // -x
+    };
+    for (auto& f : faces) {
+        int ci[4] = {f.a, f.b, f.c, f.d};
+        uint32_t base = (uint32_t)verts.size();
+        for (int k = 0; k < 4; k++) verts.push_back({c[ci[k]], XMFLOAT2(0.5f, f.shade)});
+        idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    }
+}
+
+static void appendFlashQuad(std::vector<Vertex>& verts, std::vector<uint32_t>& idx,
+                            float cx, float cy, float cz, float angle, float len, float wid) {
+    float dx = cosf(angle), dy = sinf(angle);
+    float px = -dy, py = dx;
+    auto v = [&](float s, float t) {
+        return XMFLOAT3(cx + dx * len * s + px * wid * t, cy + dy * len * s + py * wid * t, cz);
+    };
+    uint32_t base = (uint32_t)verts.size();
+    verts.push_back({v(1, 1), XMFLOAT2(1, 1)});
+    verts.push_back({v(1, -1), XMFLOAT2(1, 0)});
+    verts.push_back({v(-1, -1), XMFLOAT2(0, 0)});
+    verts.push_back({v(-1, 1), XMFLOAT2(0, 1)});
+    idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+}
+
+Mesh Game::buildMesh(const std::vector<Vertex>& verts,
+                     const std::vector<uint32_t>& indices,
+                     Texture texture) {
+    Mesh mesh;
+    mesh.vertexBuffer = renderer.createVertexBuffer(verts.data(), verts.size() * sizeof(Vertex)).Detach();
+    mesh.indexBuffer = renderer.createIndexBuffer(indices.data(), indices.size() * sizeof(uint32_t)).Detach();
+    mesh.vertexCount = (uint32_t)verts.size();
+    mesh.indexCount = (uint32_t)indices.size();
+    mesh.texture = renderer.createTexture(texture.data.data(), texture.width, texture.height).Detach();
+    mesh.textureSRV = renderer.createTextureSRV(mesh.texture);
+    return mesh;
+}
+
+void Game::createTerrain() {
+    int cells = heightmap.cells();
+    float world = heightmap.worldSize();
+    float half = world * 0.5f;
+    int stride = cells + 1;
+
+    std::vector<Vertex> verts;
+    verts.reserve((size_t)stride * stride);
+    for (int iz = 0; iz <= cells; iz++) {
+        for (int ix = 0; ix <= cells; ix++) {
+            float x = -half + (float)ix / cells * world;
+            float z = -half + (float)iz / cells * world;
+            float y = heightmap.at(ix, iz);
+            verts.push_back({XMFLOAT3(x, y, z), XMFLOAT2(x * 0.15f, z * 0.15f)});
+        }
+    }
+
+    std::vector<uint32_t> idx;
+    idx.reserve((size_t)cells * cells * 6);
+    for (int iz = 0; iz < cells; iz++) {
+        for (int ix = 0; ix < cells; ix++) {
+            uint32_t a = iz * stride + ix;
+            uint32_t b = a + 1;
+            uint32_t c = a + stride;
+            uint32_t d = c + 1;
+            idx.insert(idx.end(), {a, c, b, b, c, d});
+        }
+    }
+
+    meshes.push_back(buildMesh(verts, idx, TextureGen::generateGrass(128)));
+}
+
+// Box-average an RGBA image down until neither side exceeds maxDim. The tree
+// albedos ship at 1-2K but createTexture uploads a single mip, so distant
+// minification would alias and thrash the texture cache at full size.
+static void downsampleToMax(std::vector<uint32_t>& px, int& w, int& h, int maxDim) {
+    while ((w > maxDim || h > maxDim) && w >= 2 && h >= 2) {
+        int nw = w / 2, nh = h / 2;
+        std::vector<uint32_t> out((size_t)nw * nh);
+        for (int y = 0; y < nh; y++) {
+            for (int x = 0; x < nw; x++) {
+                uint32_t sum[4] = {0, 0, 0, 0};
+                for (int sy = 0; sy < 2; sy++) {
+                    for (int sx = 0; sx < 2; sx++) {
+                        uint32_t p = px[(size_t)(y * 2 + sy) * w + (x * 2 + sx)];
+                        for (int c = 0; c < 4; c++) sum[c] += (p >> (c * 8)) & 0xFF;
+                    }
+                }
+                out[(size_t)y * nw + x] = (sum[0] / 4) | (sum[1] / 4 << 8) | (sum[2] / 4 << 16) | (sum[3] / 4 << 24);
+            }
+        }
+        px = std::move(out);
+        w = nw;
+        h = nh;
+    }
+}
+
+void Game::createTrees() {
+    float half = heightmap.worldSize() * 0.5f;
+
+    // SeedThree-exported trees (models/tree_*.glb): baked merged meshes in
+    // meters, trunk base at the local origin, bark + alpha-keyed leaf-card
+    // textures embedded. Unskinned, so each mesh is placed by its node's
+    // global transform, Z-flipped into our left-handed world, and normalized
+    // to a common height; instances then reuse the parts via model matrices.
+    const char* files[] = {"models\\tree_oak.glb", "models\\tree_maple.glb", "models\\tree_pine.glb"};
+    for (const char* file : files) {
+        SkinnedModel model;
+        if (!loadSkinnedGlb(file, model)) {
+            GameLogToFile((std::string("createTrees: failed to load ") + file).c_str());
+            continue;
+        }
+
+        std::vector<GltfMat> globals;
+        poseAnimation(model, -1, 0.0f, globals);
+
+        // World-space (glTF) vertices per mesh, plus the model's overall height.
+        std::vector<std::vector<Vertex>> partVerts(model.meshes.size());
+        float maxY = 0.0f;
+        for (size_t mi = 0; mi < model.meshes.size(); mi++) {
+            const SkinnedMesh& sm = model.meshes[mi];
+            const GltfMat& g = globals[sm.node];
+            partVerts[mi].resize(sm.vertices.size());
+            for (size_t i = 0; i < sm.vertices.size(); i++) {
+                const XMFLOAT3& p = sm.vertices[i].position;
+                float wx = g[0] * p.x + g[4] * p.y + g[8] * p.z + g[12];
+                float wy = g[1] * p.x + g[5] * p.y + g[9] * p.z + g[13];
+                float wz = g[2] * p.x + g[6] * p.y + g[10] * p.z + g[14];
+                partVerts[mi][i] = {XMFLOAT3(wx, wy, -wz), sm.vertices[i].uv};
+                maxY = fmaxf(maxY, wy);
+            }
+        }
+        float norm = maxY > 0.001f ? 11.0f / maxY : 1.0f; // all species ~11m before instance scaling
+        for (std::vector<Vertex>& verts : partVerts) {
+            for (Vertex& v : verts) {
+                v.position.x *= norm;
+                v.position.y *= norm;
+                v.position.z *= norm;
+            }
+        }
+
+        // Upload the embedded textures once; parts share them by index.
+        std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> imageSRVs(model.images.size());
+        std::vector<bool> imageValid(model.images.size(), false);
+        for (size_t i = 0; i < model.images.size(); i++) {
+            GltfImage& im = model.images[i];
+            if (im.pixels.empty()) continue;
+            downsampleToMax(im.pixels, im.width, im.height, 512);
+            ID3D12Resource* tex = renderer.createTexture(im.pixels.data(), im.width, im.height).Detach();
+            imageSRVs[i] = renderer.createTextureSRV(tex);
+            imageValid[i] = true;
+        }
+
+        std::vector<Mesh> parts;
+        for (size_t mi = 0; mi < model.meshes.size(); mi++) {
+            const SkinnedMesh& sm = model.meshes[mi];
+            Mesh part;
+            part.vertexBuffer = renderer.createVertexBuffer(partVerts[mi].data(), partVerts[mi].size() * sizeof(Vertex)).Detach();
+            part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t)).Detach();
+            part.vertexCount = (uint32_t)partVerts[mi].size();
+            part.indexCount = (uint32_t)sm.indices.size();
+            if (sm.imageIndex >= 0 && sm.imageIndex < (int)imageValid.size() && imageValid[sm.imageIndex]) {
+                part.textureSRV = imageSRVs[sm.imageIndex];
+            } else {
+                uint32_t solid = 0xFF3A6B4Fu; // ABGR mid-green fallback
+                part.texture = renderer.createTexture(&solid, 1, 1).Detach();
+                part.textureSRV = renderer.createTextureSRV(part.texture);
+            }
+            parts.push_back(part);
+        }
+        treeKinds.push_back(std::move(parts));
+        GameLogToFile((std::string("createTrees: loaded ") + file).c_str());
+    }
+    if (treeKinds.empty()) {
+        GameLogToFile("createTrees: no tree models loaded, level has no trees");
+        return;
+    }
+
+    for (int i = 0; i < 390; i++) {
+        float x = (hashRand(i * 2 + 1) * 2.0f - 1.0f) * (half - 12.0f);
+        float z = (hashRand(i * 2 + 2) * 2.0f - 1.0f) * (half - 12.0f);
+        if (x * x + z * z < 100.0f) continue; // keep the spawn area clear
+        trees.push_back({x, z});
+
+        float groundY = heightmap.heightAt(x, z) - 0.3f;
+        float s = 0.75f + hashRand(i * 5 + 9) * 0.5f; // ~8-14m trees after the 11m normalization
+        float yaw = hashRand(i * 7 + 3) * XM_2PI;
+        XMMATRIX m = XMMatrixScaling(s, s, s) * XMMatrixRotationY(yaw) * XMMatrixTranslation(x, groundY, z);
+        XMFLOAT4X4 f;
+        XMStoreFloat4x4(&f, m);
+        treeInstances.push_back(f);
+        treeKindIndex.push_back((int)(hashRand(i * 11 + 4) * (float)treeKinds.size()) % (int)treeKinds.size());
+    }
+}
+
+void Game::createSky() {
+    const float S = 600.0f;
+
+    XMFLOAT3 corners[8] = {
+        {-S, -S, -S}, {S, -S, -S}, {S, -S, S}, {-S, -S, S},
+        {-S, S, -S}, {S, S, -S}, {S, S, S}, {-S, S, S},
+    };
+
+    // Each side/top face: 4 corner indices with UVs oriented so the gradient's
+    // top (v=0) sits at the sky's top.
+    struct Face { int a, b, c, d; };
+    Face faces[5] = {
+        {7, 6, 2, 3}, // north (+z)
+        {5, 4, 0, 1}, // south (-z)
+        {6, 5, 1, 2}, // east  (+x)
+        {4, 7, 3, 0}, // west  (-x)
+        {4, 5, 6, 7}, // top   (+y)
+    };
+
+    XMFLOAT2 uv[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    auto buildFace = [&](int fi, std::vector<Vertex>& verts, std::vector<uint32_t>& idx) {
+        Face f = faces[fi];
+        bool top = (fi == 4);
+        int ci[4] = {f.a, f.b, f.c, f.d};
+        uint32_t base = (uint32_t)verts.size();
+        for (int k = 0; k < 4; k++) {
+            // The top face samples the clear zenith so it matches the tops of
+            // the side faces (v=0) without a visible seam.
+            XMFLOAT2 texUv = top ? XMFLOAT2(0.5f, 0.02f) : uv[k];
+            verts.push_back({corners[ci[k]], texUv});
+        }
+        idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+    };
+
+    // The +z face carries the sun; the remaining faces use a plain sky so the
+    // sun appears exactly once in the world.
+    std::vector<Vertex> sunV;
+    std::vector<uint32_t> sunI;
+    buildFace(0, sunV, sunI);
+    meshes.push_back(buildMesh(sunV, sunI, TextureGen::generateSky(512, true)));
+
+    std::vector<Vertex> skyV;
+    std::vector<uint32_t> skyI;
+    for (int fi = 1; fi < 5; fi++) buildFace(fi, skyV, skyI);
+    meshes.push_back(buildMesh(skyV, skyI, TextureGen::generateSky(512, false)));
+}
+
+void Game::createWeapon() {
+    // Built in view space: camera at the origin looking down +z, +x right, +y up.
+    std::vector<Vertex> v;
+    std::vector<uint32_t> idx;
+    appendBoxExt(v, idx, 0.32f, -0.34f, 0.85f, 0.07f, 0.08f, 0.20f); // receiver
+    appendBoxExt(v, idx, 0.32f, -0.30f, 1.15f, 0.03f, 0.035f, 0.22f); // barrel
+    appendBoxExt(v, idx, 0.32f, -0.48f, 0.74f, 0.05f, 0.10f, 0.06f); // grip
+    weaponMesh = buildMesh(v, idx, TextureGen::generateGunmetal(64));
+
+    // Muzzle-flash star at the barrel tip, three crossed quads.
+    std::vector<Vertex> fv;
+    std::vector<uint32_t> fi;
+    float mx = 0.32f, my = -0.30f, mz = 1.40f;
+    for (int i = 0; i < 3; i++) {
+        appendFlashQuad(fv, fi, mx, my, mz + i * 0.002f, i * (XM_PI / 3.0f), 0.13f, 0.04f);
+    }
+    flashMesh = buildMesh(fv, fi, TextureGen::generateMuzzleFlash(64));
+}
