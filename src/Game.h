@@ -30,6 +30,8 @@ struct Enemy {
     float yaw;     // facing (radians); model forward is +Z at yaw 0
     int health = 100;
     float fallTime = 0.0f; // advances once dead, drives the fall-over animation
+    int animIndex = -1;    // clip this enemy is playing (walk/idle)
+    float animTime = 0.0f; // its own clock, so instances don't move in lockstep
 };
 
 class Game {
@@ -65,11 +67,12 @@ private:
     std::vector<int> treeKindIndex;           // which kind each instance draws
     std::vector<XMFLOAT4X4> treeInstances;    // per-tree model matrices
 
-    std::vector<Mesh> enemyParts;          // skinned meshes, re-posed into dynamic VBs each frame
+    std::vector<Mesh> enemyParts;          // shared index buffers/textures per model mesh
+    std::vector<std::vector<ID3D12Resource*>> enemyVertexBuffers; // [enemy][part] dynamic VBs, re-skinned per enemy
     std::vector<Enemy> enemies;            // per-enemy AI state
     SkinnedModel enemyModel;               // source geometry + skeleton + animations
-    int enemyAnimIndex = -1;
-    float enemyAnimTime = 0.0f;
+    int enemyWalkAnim = -1;
+    int enemyIdleAnim = -1;
     float enemyScale = 1.0f, enemyCx = 0.0f, enemyCz = 0.0f, enemyMinY = 0.0f;
     const float enemySpeed = 3.0f;
     const float enemyStopDistance = 2.5f;

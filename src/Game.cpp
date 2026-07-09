@@ -106,12 +106,14 @@ void Game::update(float dt, const Input& input) {
     }
     camera.setPosition(XMVectorSet(px, py, pz, 1.0f));
 
-    // Enemies turn to face the player and walk toward them, stopping just short.
+    // Enemies turn to face the player and walk toward them, stopping just
+    // short; each plays its own clip (walk while moving, idle when stopped).
     for (Enemy& en : enemies) {
         if (en.health <= 0) {
             en.fallTime += dt; // corpses only advance their fall animation
             continue;
         }
+        en.animTime += dt;
         float dx = px - en.x;
         float dz = pz - en.z;
         float dist = sqrtf(dx * dx + dz * dz);
@@ -121,6 +123,9 @@ void Game::update(float dt, const Input& input) {
                 float step = enemySpeed * dt;
                 en.x += dx / dist * step;
                 en.z += dz / dist * step;
+                en.animIndex = enemyWalkAnim;
+            } else {
+                en.animIndex = enemyIdleAnim;
             }
         }
     }
@@ -172,7 +177,10 @@ void Game::update(float dt, const Input& input) {
             }
             if (hit >= 0) {
                 enemies[hit].health -= shotDamage;
-                if (enemies[hit].health <= 0) GameLogToFile("enemy down");
+                if (enemies[hit].health <= 0) {
+                    enemies[hit].animIndex = enemyIdleAnim; // corpses settle in the neutral pose
+                    GameLogToFile("enemy down");
+                }
             }
         } else if (reserveAmmo > 0) {
             reloadTime = reloadDuration; // auto-reload on an empty magazine
@@ -183,8 +191,6 @@ void Game::update(float dt, const Input& input) {
     if (recoilTime < 0.0f) recoilTime = 0.0f;
     flashTime -= dt;
     if (flashTime < 0.0f) flashTime = 0.0f;
-
-    enemyAnimTime += dt;
 
     screenCapture.update(dt);
 }
@@ -224,10 +230,10 @@ void Game::render() {
         }
     }
 
-    // Instanced enemies: shared skinned meshes, re-posed once then drawn per
-    // placement matrix built from each enemy's current position/facing.
+    // Enemies: each instance is skinned into its own vertex buffers for its
+    // own clip/clock, then drawn at its placement matrix.
     updateEnemySkinning();
-    for (size_t i = 0; i < enemies.size(); i++) {
+    for (size_t i = 0; i < enemyVertexBuffers.size(); i++) {
         const Enemy& en = enemies[i];
         float gy = heightmap.heightAt(en.x, en.z);
         XMMATRIX model = XMMatrixRotationY(en.yaw) * XMMatrixTranslation(en.x, gy, en.z);
@@ -237,8 +243,9 @@ void Game::render() {
             float p = fminf(en.fallTime / enemyFallDuration, 1.0f);
             model = XMMatrixRotationX(-(XM_PIDIV2 - 0.06f) * p * p) * model;
         }
-        for (Mesh& part : enemyParts) {
-            renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
+        for (size_t j = 0; j < enemyParts.size(); j++) {
+            Mesh& part = enemyParts[j];
+            renderer.drawIndexed(enemyVertexBuffers[i][j], part.indexBuffer, part.indexCount,
                                  part.vertexCount, part.textureSRV, model);
         }
     }

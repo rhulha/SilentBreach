@@ -12,7 +12,8 @@ void Game::createEnemies() {
         GameLogToFile("createEnemies: failed to load skinned model");
         return;
     }
-    enemyAnimIndex = enemyModel.findAnimation("Walk");
+    enemyWalkAnim = enemyModel.findAnimation("Walk");
+    enemyIdleAnim = enemyModel.findAnimation("Idle");
 
     // Bounding box of the *skinned* bind pose (so the fit matches what's drawn
     // each frame regardless of the skeleton's root transform). glTF is
@@ -52,12 +53,12 @@ void Game::createEnemies() {
         imageValid[i] = true;
     }
 
-    // One dynamic vertex buffer per mesh (re-skinned every frame in
-    // updateEnemySkinning) plus a static index buffer. Each part samples its
-    // material's base-color texture, or a solid base-color fallback.
+    // Shared per-mesh index buffer and texture; the vertex buffers are per
+    // ENEMY (created with each spawn below) so every instance can hold its
+    // own pose. Each part samples its material's base-color texture, or a
+    // solid base-color fallback.
     for (const SkinnedMesh& sm : enemyModel.meshes) {
         Mesh part;
-        part.vertexBuffer = renderer.createDynamicBuffer(sm.vertices.size() * sizeof(Vertex)).Detach();
         part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t)).Detach();
         part.vertexCount = (uint32_t)sm.vertices.size();
         part.indexCount = (uint32_t)sm.indices.size();
@@ -78,38 +79,54 @@ void Game::createEnemies() {
         float ex = (hashRand(e * 2 + 501) * 2.0f - 1.0f) * (half - 16.0f);
         float ez = (hashRand(e * 2 + 502) * 2.0f - 1.0f) * (half - 16.0f);
         if (ex * ex + ez * ez < 225.0f) ez += 18.0f; // keep clear of the spawn point
-        enemies.push_back({ex, ez, hashRand(e * 3 + 777) * XM_2PI});
+        Enemy en{ex, ez, hashRand(e * 3 + 777) * XM_2PI};
+        en.animIndex = enemyWalkAnim;
+        en.animTime = hashRand(e * 13 + 31) * 2.0f; // desync the walk cycles
+        enemies.push_back(en);
+
+        std::vector<ID3D12Resource*> vbs;
+        for (const SkinnedMesh& sm : enemyModel.meshes)
+            vbs.push_back(renderer.createDynamicBuffer(sm.vertices.size() * sizeof(Vertex)).Detach());
+        enemyVertexBuffers.push_back(std::move(vbs));
     }
 
     GameLogToFile("createEnemies: placed enemies");
 }
 
-// Poses the soldier's skeleton for the current animation time and blends the
-// vertices on the CPU into each part's dynamic vertex buffer. All instances
-// share this one posed mesh (drawn per placement matrix), so it runs once.
+// Poses each living enemy's skeleton for its own clip and clock and blends
+// the vertices on the CPU into that enemy's dynamic vertex buffers. Dead
+// enemies are skipped, so they stay frozen in their last pose while the
+// fall-over matrix tips them to the ground.
 void Game::updateEnemySkinning() {
-    if (enemyParts.empty()) return;
+    if (enemyVertexBuffers.empty()) return;
 
     std::vector<GltfMat> globals, jointMats;
-    poseAnimation(enemyModel, enemyAnimIndex, enemyAnimTime, globals);
-
     std::vector<XMFLOAT3> pos, nrm;
     std::vector<Vertex> verts;
-    for (size_t mi = 0; mi < enemyModel.meshes.size(); mi++) {
-        const SkinnedMesh& sm = enemyModel.meshes[mi];
-        buildJointMatrices(enemyModel, sm.skin, globals, jointMats);
-        skinMesh(sm, jointMats, pos, nrm);
+    for (size_t e = 0; e < enemies.size(); e++) {
+        const Enemy& en = enemies[e];
+        // The dead switch to the idle clip with a frozen clock; keep skinning
+        // them until the fall finishes so that pose lands in their buffers,
+        // then stop touching them entirely.
+        if (en.health <= 0 && en.fallTime > enemyFallDuration) continue;
+        poseAnimation(enemyModel, en.animIndex, en.animTime, globals);
 
-        verts.resize(pos.size());
-        for (size_t i = 0; i < pos.size(); i++) {
-            // Center/scale to human height and Z-flip into our left-handed
-            // world; UVs pass through to sample the base-color texture (unlit).
-            float lx = (pos[i].x - enemyCx) * enemyScale;
-            float ly = (pos[i].y - enemyMinY) * enemyScale;
-            float lz = (-pos[i].z - enemyCz) * enemyScale;
-            verts[i] = {XMFLOAT3(lx, ly, lz), sm.vertices[i].uv,
-                        XMFLOAT3(nrm[i].x, nrm[i].y, -nrm[i].z)};
+        for (size_t mi = 0; mi < enemyModel.meshes.size(); mi++) {
+            const SkinnedMesh& sm = enemyModel.meshes[mi];
+            buildJointMatrices(enemyModel, sm.skin, globals, jointMats);
+            skinMesh(sm, jointMats, pos, nrm);
+
+            verts.resize(pos.size());
+            for (size_t i = 0; i < pos.size(); i++) {
+                // Center/scale to human height and Z-flip into our left-handed
+                // world; UVs pass through to sample the base-color texture.
+                float lx = (pos[i].x - enemyCx) * enemyScale;
+                float ly = (pos[i].y - enemyMinY) * enemyScale;
+                float lz = (-pos[i].z - enemyCz) * enemyScale;
+                verts[i] = {XMFLOAT3(lx, ly, lz), sm.vertices[i].uv,
+                            XMFLOAT3(nrm[i].x, nrm[i].y, -nrm[i].z)};
+            }
+            renderer.updateDynamicBuffer(enemyVertexBuffers[e][mi], verts.data(), verts.size() * sizeof(Vertex));
         }
-        renderer.updateDynamicBuffer(enemyParts[mi].vertexBuffer, verts.data(), verts.size() * sizeof(Vertex));
     }
 }
