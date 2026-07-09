@@ -15,6 +15,7 @@ public:
 
     XMMATRIX getViewMatrix() const;
     XMMATRIX getProjectionMatrix() const;
+    XMVECTOR getForward() const;
     XMVECTOR getPosition() const { return position; }
     void setPosition(FXMVECTOR p) { position = p; }
 

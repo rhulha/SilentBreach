@@ -13,6 +13,9 @@ using namespace DirectX;
 struct Vertex {
     XMFLOAT3 position;
     XMFLOAT2 uv;
+    // Zero-length normal (the default when brace-initialized without one)
+    // means "unlit": the pixel shader skips sun/ambient shading for it.
+    XMFLOAT3 normal = {0.0f, 0.0f, 0.0f};
 };
 
 struct ConstantBuffer {

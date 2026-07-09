@@ -31,8 +31,11 @@ void Camera::rotate(float pitchDelta, float yawDelta) {
 }
 
 XMMATRIX Camera::getViewMatrix() const {
-    XMVECTOR facing = XMVectorSet(cosf(yaw) * cosf(pitch), sinf(pitch), sinf(yaw) * cosf(pitch), 0.0f);
-    return XMMatrixLookAtLH(position, XMVectorAdd(position, facing), XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+    return XMMatrixLookAtLH(position, XMVectorAdd(position, getForward()), XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+}
+
+XMVECTOR Camera::getForward() const {
+    return XMVectorSet(cosf(yaw) * cosf(pitch), sinf(pitch), sinf(yaw) * cosf(pitch), 0.0f);
 }
 
 XMMATRIX Camera::getProjectionMatrix() const {

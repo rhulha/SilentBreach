@@ -70,6 +70,14 @@ void Game::createTerrain() {
     float half = world * 0.5f;
     int stride = cells + 1;
 
+    // Height sample clamped to the grid edge, for central-difference normals.
+    auto h = [&](int ix, int iz) {
+        ix = ix < 0 ? 0 : (ix > cells ? cells : ix);
+        iz = iz < 0 ? 0 : (iz > cells ? cells : iz);
+        return heightmap.at(ix, iz);
+    };
+    float step = world / cells;
+
     std::vector<Vertex> verts;
     verts.reserve((size_t)stride * stride);
     for (int iz = 0; iz <= cells; iz++) {
@@ -77,7 +85,12 @@ void Game::createTerrain() {
             float x = -half + (float)ix / cells * world;
             float z = -half + (float)iz / cells * world;
             float y = heightmap.at(ix, iz);
-            verts.push_back({XMFLOAT3(x, y, z), XMFLOAT2(x * 0.15f, z * 0.15f)});
+            float nx = h(ix - 1, iz) - h(ix + 1, iz);
+            float nz = h(ix, iz - 1) - h(ix, iz + 1);
+            float ny = 2.0f * step;
+            float len = sqrtf(nx * nx + ny * ny + nz * nz);
+            verts.push_back({XMFLOAT3(x, y, z), XMFLOAT2(x * 0.15f, z * 0.15f),
+                             XMFLOAT3(nx / len, ny / len, nz / len)});
         }
     }
 
@@ -152,7 +165,13 @@ void Game::createTrees() {
                 float wx = g[0] * p.x + g[4] * p.y + g[8] * p.z + g[12];
                 float wy = g[1] * p.x + g[5] * p.y + g[9] * p.z + g[13];
                 float wz = g[2] * p.x + g[6] * p.y + g[10] * p.z + g[14];
-                partVerts[mi][i] = {XMFLOAT3(wx, wy, -wz), sm.vertices[i].uv};
+                // Leaf-card normals arrive dome-bent from the SeedThree export,
+                // shading the canopy as one rounded mass under the sun.
+                const XMFLOAT3& n = sm.vertices[i].normal;
+                float nx = g[0] * n.x + g[4] * n.y + g[8] * n.z;
+                float ny = g[1] * n.x + g[5] * n.y + g[9] * n.z;
+                float nz = g[2] * n.x + g[6] * n.y + g[10] * n.z;
+                partVerts[mi][i] = {XMFLOAT3(wx, wy, -wz), sm.vertices[i].uv, XMFLOAT3(nx, ny, -nz)};
                 maxY = fmaxf(maxY, wy);
             }
         }

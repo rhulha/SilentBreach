@@ -156,9 +156,19 @@ void Game::render() {
     }
 
     // Instanced trees: each instance redraws its kind's shared base meshes
-    // (branches + leaf cards) with its placement matrix.
+    // (branches + leaf cards) with its placement matrix. Trees whose bounding
+    // sphere lies fully behind the camera's view plane are skipped — with a
+    // <180° horizontal FOV they can never be visible.
+    XMVECTOR camPos = camera.getPosition();
+    XMVECTOR camFwd = camera.getForward();
     for (size_t i = 0; i < treeInstances.size(); i++) {
-        XMMATRIX model = XMLoadFloat4x4(&treeInstances[i]);
+        const XMFLOAT4X4& f = treeInstances[i];
+        // Sphere at mid-tree height; radius covers the tallest scaled canopy.
+        XMVECTOR center = XMVectorSet(f._41, f._42 + 6.0f, f._43, 1.0f);
+        float d = XMVectorGetX(XMVector3Dot(camFwd, XMVectorSubtract(center, camPos)));
+        if (d < -10.0f) continue;
+
+        XMMATRIX model = XMLoadFloat4x4(&f);
         for (Mesh& part : treeKinds[treeKindIndex[i]]) {
             renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
                                  part.vertexCount, part.textureSRV, model);

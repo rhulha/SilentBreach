@@ -333,11 +333,14 @@ cbuffer ModelBuffer : register(b1) {
 struct VS_INPUT {
     float3 position : POSITION;
     float2 uv : TEXCOORD0;
+    float3 normal : NORMAL;
 };
 
 struct VS_OUTPUT {
     float4 position : SV_POSITION;
     float2 uv : TEXCOORD0;
+    float3 normal : NORMAL;     // world space; zero length = draw unlit
+    float viewDist : TEXCOORD1; // view-space depth, drives the distance fog
 };
 
 VS_OUTPUT main(VS_INPUT input) {
@@ -345,9 +348,13 @@ VS_OUTPUT main(VS_INPUT input) {
     float4 pos = float4(input.position, 1.0f);
     pos = mul(pos, model);
     pos = mul(pos, view);
+    output.viewDist = length(pos.xyz); // radial, so the fog cut is view-angle independent
     pos = mul(pos, projection);
     output.position = pos;
     output.uv = input.uv;
+    // Model matrices are rotation + uniform scale, so transforming the normal
+    // by the model matrix keeps its direction; the pixel shader normalizes.
+    output.normal = mul(float4(input.normal, 0.0f), model).xyz;
     return output;
 }
 )";
@@ -359,12 +366,38 @@ SamplerState mainSampler : register(s0);
 struct PS_INPUT {
     float4 position : SV_POSITION;
     float2 uv : TEXCOORD0;
+    float3 normal : NORMAL;
+    float viewDist : TEXCOORD1;
 };
+
+// Direction toward the sun baked into the +Z skybox face (at 0, 240, 600).
+static const float3 SUN_DIR = float3(0.0f, 0.371f, 0.928f);
+static const float3 SUN_COLOR = float3(0.95f, 0.88f, 0.75f);
+static const float3 SKY_AMBIENT = float3(0.50f, 0.55f, 0.62f);
+static const float3 GROUND_AMBIENT = float3(0.34f, 0.38f, 0.30f);
+static const float3 FOG_COLOR = float3(0.70f, 0.82f, 0.93f); // pale horizon blue
 
 float4 main(PS_INPUT input) : SV_TARGET {
     float4 color = mainTex.Sample(mainSampler, input.uv);
     clip(color.a - 0.4f); // alpha-tested cutouts (tree leaf cards); opaque content is unaffected
-    return color;
+
+    // Directional sun + hemispheric ambient. Meshes built without normals
+    // (sky, weapon, flash, HUD) stay fullbright.
+    float3 lit = color.rgb;
+    float nlen = length(input.normal);
+    if (nlen > 0.001f) {
+        float3 n = input.normal / nlen;
+        float3 ambient = lerp(GROUND_AMBIENT, SKY_AMBIENT, n.y * 0.5f + 0.5f);
+        lit *= ambient + SUN_COLOR * saturate(dot(n, SUN_DIR));
+    }
+
+    // Distance fog for world geometry; the sky sits at 600m+ and is exempt
+    // (it IS the backdrop the fog fades toward).
+    float fog = saturate((input.viewDist - 70.0f) / 250.0f) * 0.75f;
+    if (input.viewDist > 500.0f) fog = 0.0f;
+    lit = lerp(lit, FOG_COLOR, fog);
+
+    return float4(lit, color.a);
 }
 )";
 
@@ -375,13 +408,14 @@ float4 main(PS_INPUT input) : SV_TARGET {
 void Renderer::createPipelineState() {
     D3D12_INPUT_ELEMENT_DESC inputLayout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
     psoDesc.pRootSignature = rootSignature.Get();
     psoDesc.VS = {vsBlob->GetBufferPointer(), vsBlob->GetBufferSize()};
     psoDesc.PS = {psBlob->GetBufferPointer(), psBlob->GetBufferSize()};
-    psoDesc.InputLayout = {inputLayout, 2};
+    psoDesc.InputLayout = {inputLayout, 3};
     psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     psoDesc.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
     psoDesc.NumRenderTargets = 1;

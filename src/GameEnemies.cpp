@@ -107,7 +107,8 @@ void Game::updateEnemySkinning() {
             float lx = (pos[i].x - enemyCx) * enemyScale;
             float ly = (pos[i].y - enemyMinY) * enemyScale;
             float lz = (-pos[i].z - enemyCz) * enemyScale;
-            verts[i] = {XMFLOAT3(lx, ly, lz), sm.vertices[i].uv};
+            verts[i] = {XMFLOAT3(lx, ly, lz), sm.vertices[i].uv,
+                        XMFLOAT3(nrm[i].x, nrm[i].y, -nrm[i].z)};
         }
         renderer.updateDynamicBuffer(enemyParts[mi].vertexBuffer, verts.data(), verts.size() * sizeof(Vertex));
     }
