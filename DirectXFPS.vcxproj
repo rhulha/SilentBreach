@@ -103,6 +103,9 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
     <ClCompile Include="src\Camera.cpp" />
     <ClCompile Include="src\Input.cpp" />
     <ClCompile Include="src\Game.cpp" />
+    <ClCompile Include="src\GameScene.cpp" />
+    <ClCompile Include="src\GameEnemies.cpp" />
+    <ClCompile Include="src\GameHud.cpp" />
     <ClCompile Include="src\TextureGen.cpp" />
     <ClCompile Include="src\ScreenCapture.cpp" />
     <ClCompile Include="src\Heightmap.cpp" />
@@ -115,6 +118,7 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
     <ClInclude Include="src\Camera.h" />
     <ClInclude Include="src\Input.h" />
     <ClInclude Include="src\Game.h" />
+    <ClInclude Include="src\GameInternal.h" />
     <ClInclude Include="src\TextureGen.h" />
     <ClInclude Include="src\ScreenCapture.h" />
     <ClInclude Include="src\Heightmap.h" />
