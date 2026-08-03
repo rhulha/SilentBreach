@@ -118,6 +118,88 @@ Texture generateGrass(int size) {
     return tex;
 }
 
+// Alpha-cutout card of a few upright blades: opaque inside a blade, fully
+// transparent outside, so the shared alpha-test PSO draws it as a cutout the
+// way the tree leaf cards work. Row 0 holds the tips, so the ground quads map
+// v=0 to their top edge. Colors stay inside generateGrass's range so the
+// blades read as an extension of the terrain rather than a separate layer.
+Texture generateGrassBlade(int size) {
+    Texture tex;
+    tex.width = tex.height = size;
+    tex.data.assign((size_t)size * size, 0u);
+
+    struct Blade { float root, bend, width, height, tone; };
+    const Blade blades[8] = {
+        {0.09f,  0.075f, 0.030f, 0.72f, 0.20f},
+        {0.20f, -0.055f, 0.026f, 0.94f, 0.65f},
+        {0.31f,  0.090f, 0.033f, 0.60f, 0.40f},
+        {0.43f, -0.035f, 0.024f, 1.00f, 0.90f},
+        {0.55f,  0.065f, 0.030f, 0.80f, 0.30f},
+        {0.67f, -0.080f, 0.027f, 0.68f, 0.75f},
+        {0.79f,  0.045f, 0.031f, 0.88f, 0.50f},
+        {0.90f, -0.050f, 0.025f, 0.56f, 0.15f},
+    };
+
+    for (int y = 0; y < size; y++) {
+        for (int x = 0; x < size; x++) {
+            float u = ((float)x + 0.5f) / size;
+            float v = ((float)y + 0.5f) / size;
+            for (const Blade& b : blades) {
+                float t = (1.0f - v) / b.height; // 0 at the root, 1 at the tip
+                if (t < 0.0f || t > 1.0f) continue;
+                float cx = b.root + b.bend * t * t;
+                float halfW = b.width * (1.0f - 0.45f * t);
+                if (fabsf(u - cx) > halfW) continue;
+                float shade = (0.45f + 0.55f * t) * (0.78f + 0.22f * b.tone);
+                tex.data[(size_t)y * size + x] = rgba((int)lerp(38, 96, shade),
+                                                      (int)lerp(84, 172, shade),
+                                                      (int)lerp(32, 68, shade));
+                break;
+            }
+        }
+    }
+
+    // Bleed the blade colors outward into the transparent texels. The sampler
+    // is bilinear, so it blends the RGB of texels the alpha test will throw
+    // away: leaving them black would fringe every blade edge dark. Alpha stays
+    // 0 here, only the color channels are filled.
+    std::vector<uint8_t> filled((size_t)size * size);
+    size_t empty = 0;
+    for (size_t i = 0; i < filled.size(); i++) {
+        filled[i] = (tex.data[i] >> 24) ? 1 : 0;
+        if (!filled[i]) empty++;
+    }
+    while (empty > 0) {
+        std::vector<uint32_t> src = tex.data;
+        std::vector<uint8_t> was = filled;
+        for (int y = 0; y < size; y++) {
+            for (int x = 0; x < size; x++) {
+                size_t i = (size_t)y * size + x;
+                if (was[i]) continue;
+                int r = 0, g = 0, b = 0, n = 0;
+                for (int dy = -1; dy <= 1; dy++) {
+                    for (int dx = -1; dx <= 1; dx++) {
+                        int sx = x + dx, sy = y + dy;
+                        if (sx < 0 || sy < 0 || sx >= size || sy >= size) continue;
+                        size_t j = (size_t)sy * size + sx;
+                        if (!was[j]) continue;
+                        uint32_t c = src[j];
+                        r += c & 0xFF;
+                        g += (c >> 8) & 0xFF;
+                        b += (c >> 16) & 0xFF;
+                        n++;
+                    }
+                }
+                if (n == 0) continue;
+                tex.data[i] = rgba(r / n, g / n, b / n, 0);
+                filled[i] = 1;
+                empty--;
+            }
+        }
+    }
+    return tex;
+}
+
 Texture generateBark(int size) {
     Texture tex;
     tex.width = tex.height = size;

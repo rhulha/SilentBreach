@@ -12,6 +12,7 @@ namespace TextureGen {
     Texture generateBrick(int size);
     Texture generateSolid(int size, uint32_t color);
     Texture generateGrass(int size);
+    Texture generateGrassBlade(int size);
     Texture generateBark(int size);
     Texture generateLeaves(int size);
     Texture generateSky(int size, bool hasSun);

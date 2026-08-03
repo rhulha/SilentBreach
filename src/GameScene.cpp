@@ -109,6 +109,126 @@ void Game::createTerrain() {
     meshes.push_back(buildMesh(verts, idx, TextureGen::generateGrass(128)));
 }
 
+// Deterministic random per placement-grid cell, so a clump keeps the same
+// position, size and yaw no matter where the player is standing when it gets
+// regenerated — without this the whole field would swim as the camera moves.
+static float cellRand(int ix, int iz, int salt) {
+    int n = ix * 374761393 + iz * 668265263 + salt * 1442695041;
+    n = (n ^ (n >> 13)) * 1274126177;
+    n = n ^ (n >> 16);
+    return (n & 0x7fffffff) / float(0x7fffffff);
+}
+
+// Index buffer and texture for the maximum clump count; the vertex buffer is
+// dynamic and refilled by updateGrass each frame.
+void Game::createGrass() {
+    std::vector<uint32_t> idx;
+    idx.reserve((size_t)kGrassMaxClumps * 12);
+    for (int c = 0; c < kGrassMaxClumps; c++) {
+        for (int q = 0; q < 2; q++) {
+            uint32_t b = (uint32_t)c * 8 + q * 4;
+            idx.insert(idx.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+        }
+    }
+    grassMesh.indexBuffer = renderer.createIndexBuffer(idx.data(), idx.size() * sizeof(uint32_t)).Detach();
+    grassMesh.vertexBuffer = renderer.createDynamicBuffer((size_t)kGrassMaxClumps * 8 * sizeof(Vertex)).Detach();
+
+    Texture tex = TextureGen::generateGrassBlade(128);
+    grassMesh.texture = renderer.createTexture(tex.data.data(), tex.width, tex.height).Detach();
+    grassMesh.textureSRV = renderer.createTextureSRV(grassMesh.texture);
+    grassVerts.reserve((size_t)kGrassMaxClumps * 8);
+}
+
+// Rebuilds the grass field around the camera. Two things keep the cost bounded
+// without a visible boundary:
+//   * only clumps inside the camera's side/top/bottom frustum planes are
+//     emitted. Because this is re-evaluated against the *current* camera every
+//     frame, geometry never pops: whatever turns into view was regenerated the
+//     same frame it became visible, and the discarded clumps were off screen.
+//   * clumps shrink smoothly to zero between grassFadeStart and grassMaxDist.
+//     The engine's PSO has no alpha blending, so this scale-out stands in for
+//     an alpha fade — the far blades sink into the terrain instead of the whole
+//     field ending on a hard circle.
+void Game::updateGrass() {
+    grassVerts.clear();
+    grassMesh.indexCount = 0;
+    grassMesh.vertexCount = 0;
+
+    XMVECTOR camPos = camera.getPosition();
+    float camX = XMVectorGetX(camPos);
+    float camZ = XMVectorGetZ(camPos);
+
+    // Side/top/bottom planes pulled out of view*projection (row-vector
+    // convention: clip.x = p·col0, clip.w = p·col3), normalized so the plane
+    // test is in meters and a margin can cover the clump's own extent.
+    XMFLOAT4X4 vp;
+    XMStoreFloat4x4(&vp, camera.getViewMatrix() * camera.getProjectionMatrix());
+    float planes[4][4] = {
+        {vp._14 + vp._11, vp._24 + vp._21, vp._34 + vp._31, vp._44 + vp._41}, // left
+        {vp._14 - vp._11, vp._24 - vp._21, vp._34 - vp._31, vp._44 - vp._41}, // right
+        {vp._14 + vp._12, vp._24 + vp._22, vp._34 + vp._32, vp._44 + vp._42}, // bottom
+        {vp._14 - vp._12, vp._24 - vp._22, vp._34 - vp._32, vp._44 - vp._42}, // top
+    };
+    for (float* p : planes) {
+        float len = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+        if (len > 1e-6f) for (int k = 0; k < 4; k++) p[k] /= len;
+    }
+    const float cullMargin = 0.8f; // clump half-extent, so nothing clips at the screen edge
+
+    float limit = heightmap.worldSize() * 0.5f - 1.0f;
+    int i0 = (int)floorf((camX - grassMaxDist) / grassSpacing);
+    int i1 = (int)floorf((camX + grassMaxDist) / grassSpacing);
+    int j0 = (int)floorf((camZ - grassMaxDist) / grassSpacing);
+    int j1 = (int)floorf((camZ + grassMaxDist) / grassSpacing);
+    const XMFLOAT3 up(0.0f, 1.0f, 0.0f); // lit like the terrain it grows out of
+
+    for (int j = j0; j <= j1 && (int)grassVerts.size() < kGrassMaxClumps * 8; j++) {
+        for (int i = i0; i <= i1 && (int)grassVerts.size() < kGrassMaxClumps * 8; i++) {
+            float x = ((float)i + cellRand(i, j, 0)) * grassSpacing;
+            float z = ((float)j + cellRand(i, j, 1)) * grassSpacing;
+            if (fabsf(x) > limit || fabsf(z) > limit) continue;
+
+            float dx = x - camX, dz = z - camZ;
+            float dist = sqrtf(dx * dx + dz * dz);
+            if (dist > grassMaxDist) continue;
+
+            float fade = (grassMaxDist - dist) / (grassMaxDist - grassFadeStart);
+            fade = fminf(fmaxf(fade, 0.0f), 1.0f);
+            fade = fade * fade * (3.0f - 2.0f * fade);
+            if (fade < 0.02f) continue;
+
+            float gy = heightmap.heightAt(x, z);
+            float my = gy + 0.25f;
+            bool visible = true;
+            for (const float* p : planes) {
+                if (p[0] * x + p[1] * my + p[2] * z + p[3] < -cullMargin) { visible = false; break; }
+            }
+            if (!visible) continue;
+
+            float s = (0.72f + cellRand(i, j, 2) * 0.55f) * fade;
+            float bh = 0.50f * s;
+            float bw = 0.17f * s;
+            float yaw = cellRand(i, j, 3) * XM_2PI;
+            float y0 = gy - 0.05f; // sunk slightly so the roots never float
+            float y1 = gy + bh;
+            for (int k = 0; k < 2; k++) { // crossed cards, so a clump has volume from any angle
+                float a = yaw + k * XM_PIDIV2;
+                float ox = cosf(a) * bw, oz = sinf(a) * bw;
+                grassVerts.push_back({XMFLOAT3(x - ox, y0, z - oz), XMFLOAT2(0.0f, 1.0f), up});
+                grassVerts.push_back({XMFLOAT3(x + ox, y0, z + oz), XMFLOAT2(1.0f, 1.0f), up});
+                grassVerts.push_back({XMFLOAT3(x + ox, y1, z + oz), XMFLOAT2(1.0f, 0.0f), up});
+                grassVerts.push_back({XMFLOAT3(x - ox, y1, z - oz), XMFLOAT2(0.0f, 0.0f), up});
+            }
+        }
+    }
+
+    if (grassVerts.empty()) return;
+    grassMesh.vertexCount = (uint32_t)grassVerts.size();
+    grassMesh.indexCount = grassMesh.vertexCount / 8 * 12;
+    renderer.updateDynamicBuffer(grassMesh.vertexBuffer, grassVerts.data(),
+                                 grassVerts.size() * sizeof(Vertex));
+}
+
 // Box-average an RGBA image down until neither side exceeds maxDim. The tree
 // albedos ship at 1-2K but createTexture uploads a single mip, so distant
 // minification would alias and thrash the texture cache at full size.
@@ -257,7 +377,16 @@ void Game::createSky() {
         {4, 5, 6, 7}, // top   (+y)
     };
 
-    XMFLOAT2 uv[4] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+    // Inset half a texel from the true 0/1 edges: the sampler is address-mode
+    // WRAP (shared with tiling terrain textures) and these meshes have no
+    // mipmaps, so bilinear filtering exactly at u/v=0 or 1 would blend in the
+    // wrapped-around opposite edge -- e.g. the deep-blue zenith row bleeding
+    // with the pale horizon row, producing a visible seam at the top face.
+    const float texelInset = 0.5f / 512.0f;
+    XMFLOAT2 uv[4] = {
+        {texelInset, texelInset}, {1.0f - texelInset, texelInset},
+        {1.0f - texelInset, 1.0f - texelInset}, {texelInset, 1.0f - texelInset},
+    };
     auto buildFace = [&](int fi, std::vector<Vertex>& verts, std::vector<uint32_t>& idx) {
         Face f = faces[fi];
         bool top = (fi == 4);

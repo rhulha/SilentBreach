@@ -36,6 +36,8 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
 
     createTerrain();
     GameLogToFile("Game constructor: terrain created");
+    createGrass();
+    GameLogToFile("Game constructor: grass created");
     createTrees();
     GameLogToFile("Game constructor: trees created");
     createEnemies();
@@ -208,6 +210,14 @@ void Game::render() {
         if (m.vertexBuffer) {
             renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV, identity);
         }
+    }
+
+    // Grass: only the clumps in view around the camera exist, rebuilt into one
+    // dynamic buffer each frame and drawn as a single world-space batch.
+    updateGrass();
+    if (grassMesh.indexCount > 0) {
+        renderer.drawIndexed(grassMesh.vertexBuffer, grassMesh.indexBuffer, grassMesh.indexCount,
+                             grassMesh.vertexCount, grassMesh.textureSRV, identity);
     }
 
     // Instanced trees: each instance redraws its kind's shared base meshes

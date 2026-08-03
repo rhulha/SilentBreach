@@ -44,6 +44,8 @@ public:
 
 private:
     void createTerrain();
+    void createGrass();
+    void updateGrass();
     void createTrees();
     void createEnemies();
     void createSky();
@@ -61,6 +63,11 @@ private:
     Audio audio;
     Heightmap heightmap;
     std::vector<Mesh> meshes; // static world geometry (terrain, sky), identity model
+
+    // Grass is not stored as a world mesh: only the clumps around the camera
+    // exist, rebuilt into a dynamic vertex buffer every frame (see updateGrass).
+    Mesh grassMesh;
+    std::vector<Vertex> grassVerts;
 
     std::vector<Tree> trees;
     std::vector<std::vector<Mesh>> treeKinds; // parts of each loaded tree GLB, reused per instance
@@ -106,4 +113,9 @@ private:
     const int magSize = 12;
     const float reloadDuration = 1.1f;
     static const int kHudMaxQuads = 16;
+
+    static const int kGrassMaxClumps = 7000; // vertex/index budget for one frame
+    const float grassSpacing = 0.6f;   // jittered placement grid, ~2.8 clumps/m²
+    const float grassMaxDist = 36.0f;  // nothing is generated past this
+    const float grassFadeStart = 24.0f;// clumps shrink to nothing between here and grassMaxDist
 };
