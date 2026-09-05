@@ -61,6 +61,7 @@
       <PreprocessorDefinitions>_DEBUG;_WINDOWS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir)engine\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -83,6 +84,7 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
       <PreprocessorDefinitions>NDEBUG;_WINDOWS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
+      <AdditionalIncludeDirectories>$(ProjectDir)engine\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
@@ -99,40 +101,26 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="src\main.cpp" />
-    <ClCompile Include="src\Renderer.cpp" />
-    <ClCompile Include="src\Camera.cpp" />
-    <ClCompile Include="src\Input.cpp" />
     <ClCompile Include="src\Game.cpp" />
     <ClCompile Include="src\GamePlayer.cpp" />
     <ClCompile Include="src\GameAI.cpp" />
     <ClCompile Include="src\GameWorld.cpp" />
     <ClCompile Include="src\GameChecks.cpp" />
-    <ClCompile Include="src\WorldCollision.cpp" />
     <ClCompile Include="src\GameScene.cpp" />
     <ClCompile Include="src\GameEnemies.cpp" />
     <ClCompile Include="src\GameHud.cpp" />
-    <ClCompile Include="src\TextureGen.cpp" />
-    <ClCompile Include="src\ScreenCapture.cpp" />
-    <ClCompile Include="src\Heightmap.cpp" />
-    <ClCompile Include="src\Audio.cpp" />
-    <ClCompile Include="src\ModelLoader.cpp" />
+    <ClCompile Include="src\GameTextures.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="src\Window.h" />
-    <ClInclude Include="src\Renderer.h" />
-    <ClInclude Include="src\Camera.h" />
-    <ClInclude Include="src\Input.h" />
     <ClInclude Include="src\Game.h" />
-    <ClInclude Include="src\WorldCollision.h" />
     <ClInclude Include="src\CombatMath.h" />
     <ClInclude Include="src\GameInternal.h" />
-    <ClInclude Include="src\TextureGen.h" />
-    <ClInclude Include="src\ScreenCapture.h" />
-    <ClInclude Include="src\Heightmap.h" />
-    <ClInclude Include="src\Audio.h" />
-    <ClInclude Include="src\ModelLoader.h" />
-    <ClInclude Include="src\cgltf.h" />
-    <ClInclude Include="src\stb_image.h" />
+    <ClInclude Include="src\GameTextures.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="engine\Engine.vcxproj">
+      <Project>{617F7154-7BD9-4F3D-A0F8-3A315E958EFD}</Project>
+    </ProjectReference>
   </ItemGroup>
   <ItemGroup>
     <FxCompile Include="shaders\VS.hlsl">

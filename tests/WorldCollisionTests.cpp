@@ -1,7 +1,7 @@
-// Standalone CPU tests: compile with src/WorldCollision.cpp and src/Heightmap.cpp.
+// Standalone CPU tests: compile with engine/src/WorldCollision.cpp and engine/src/Heightmap.cpp.
 // Explicit checks stay active in Release builds too.
-#include "../src/WorldCollision.h"
-#include "../src/Heightmap.h"
+#include "../engine/src/WorldCollision.h"
+#include "../engine/src/Heightmap.h"
 #include <cmath>
 #include <cstdlib>
 #include <iostream>

@@ -167,7 +167,7 @@ void Game::updateEnemies(float dt) {
                 guard.attackCooldown = 0.95f + static_cast<float>(i) * 0.08f;
                 notification = "SPOTTED - BREAK LINE OF SIGHT";
                 notificationTime = 2.5f;
-                audio.playCue(Audio::Cue::Alert, 0.35f);
+                playCue(SoundCue::Alert, 0.35f);
                 alertNearby(i, player, 0);
             } else if (guard.suspicion > 0.4f && guard.state == GuardState::Patrol) {
                 changeState(guard, GuardState::Investigate);
@@ -255,7 +255,7 @@ void Game::updateEnemies(float dt) {
             if (visible && facing > 0.94f && distance < 32.0f &&
                 guard.stateTime > 0.8f && guard.attackCooldown <= 0.0f) {
                 damagePlayer(distance > 23.0f ? 5 : 8);
-                audio.playCue(Audio::Cue::EnemyShot, 0.65f);
+                playCue(SoundCue::EnemyShot, 0.65f);
                 guard.attackCooldown = 1.5f + static_cast<float>(i) * 0.09f;
             }
             break;

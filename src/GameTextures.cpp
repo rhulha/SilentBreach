@@ -1,98 +1,14 @@
-#include "TextureGen.h"
+#include "GameTextures.h"
 #include <cmath>
 #include <algorithm>
 
-namespace {
+using TextureGen::rgba;
+using TextureGen::lerp;
+using TextureGen::hash2;
+using TextureGen::valueNoise;
+using TextureGen::fbm;
 
-// R8G8B8A8_UNORM: byte0=R, byte1=G, byte2=B, byte3=A.
-inline uint32_t rgba(int r, int g, int b, int a = 255) {
-    auto c = [](int v) { return (uint32_t)std::clamp(v, 0, 255); };
-    return c(r) | (c(g) << 8) | (c(b) << 16) | (c(a) << 24);
-}
-
-inline float lerp(float a, float b, float t) { return a + (b - a) * t; }
-
-float hash2(int x, int y) {
-    int n = x * 374761393 + y * 668265263;
-    n = (n ^ (n >> 13)) * 1274126177;
-    n = n ^ (n >> 16);
-    return (n & 0x7fffffff) / float(0x7fffffff);
-}
-
-float valueNoise(float x, float y) {
-    int x0 = (int)floorf(x), y0 = (int)floorf(y);
-    float fx = x - x0, fy = y - y0;
-    fx = fx * fx * (3 - 2 * fx);
-    fy = fy * fy * (3 - 2 * fy);
-    float a = lerp(hash2(x0, y0), hash2(x0 + 1, y0), fx);
-    float b = lerp(hash2(x0, y0 + 1), hash2(x0 + 1, y0 + 1), fx);
-    return lerp(a, b, fy);
-}
-
-float fbm(float x, float y) {
-    float total = 0, amp = 1, freq = 1, maxV = 0;
-    for (int o = 0; o < 4; o++) {
-        total += valueNoise(x * freq, y * freq) * amp;
-        maxV += amp;
-        amp *= 0.5f;
-        freq *= 2.0f;
-    }
-    return total / maxV;
-}
-
-}
-
-namespace TextureGen {
-
-Texture generateCheckerboard(int size, uint32_t color1, uint32_t color2) {
-    Texture tex;
-    tex.width = tex.height = size;
-    tex.data.resize(size * size);
-
-    int checkSize = size / 8;
-    for (int y = 0; y < size; y++) {
-        for (int x = 0; x < size; x++) {
-            int checkX = x / checkSize;
-            int checkY = y / checkSize;
-            tex.data[y * size + x] = ((checkX + checkY) & 1) ? color1 : color2;
-        }
-    }
-    return tex;
-}
-
-Texture generateBrick(int size) {
-    Texture tex;
-    tex.width = tex.height = size;
-    tex.data.resize(size * size);
-
-    uint32_t redBrick = 0xFFCC4433;
-    uint32_t greyMortar = 0xFFAAAAAA;
-
-    int brickWidth = size / 4;
-    int brickHeight = size / 6;
-    int mortarSize = 2;
-
-    for (int y = 0; y < size; y++) {
-        for (int x = 0; x < size; x++) {
-            int by = (y % (brickHeight + mortarSize));
-            int bx = ((x + ((y / (brickHeight + mortarSize)) & 1) * (brickWidth / 2)) % (brickWidth + mortarSize));
-
-            if (by >= brickHeight || bx >= brickWidth) {
-                tex.data[y * size + x] = greyMortar;
-            } else {
-                tex.data[y * size + x] = redBrick;
-            }
-        }
-    }
-    return tex;
-}
-
-Texture generateSolid(int size, uint32_t color) {
-    Texture tex;
-    tex.width = tex.height = size;
-    tex.data.resize(size * size, color);
-    return tex;
-}
+namespace GameTextures {
 
 Texture generateGrass(int size) {
     Texture tex;
@@ -321,110 +237,6 @@ Texture generateMuzzleFlash(int size) {
             int g = (int)lerp(140, 245, glow);
             int b = (int)lerp(20, 180, glow);
             tex.data[y * size + x] = rgba(r, g, b);
-        }
-    }
-    return tex;
-}
-
-// Compact 5x7 bitmap alphabet. Each atlas cell has a full logical pixel of
-// padding, so bilinear sampling cannot pick up the next character. A dark
-// one-texel outline keeps the alpha-tested letters legible over the forest.
-Texture generateFontAtlas() {
-    struct Glyph { char character; uint8_t rows[7]; };
-    static const Glyph glyphs[] = {
-        {'!', {4, 4, 4, 4, 4, 0, 4}},
-        {'"', {10, 10, 10, 0, 0, 0, 0}},
-        {'#', {10, 31, 10, 10, 31, 10, 0}},
-        {'$', {4, 15, 20, 14, 5, 30, 4}},
-        {'%', {25, 26, 2, 4, 8, 11, 19}},
-        {'&', {12, 18, 20, 8, 21, 18, 13}},
-        {'\'', {4, 4, 8, 0, 0, 0, 0}},
-        {'(', {2, 4, 8, 8, 8, 4, 2}},
-        {')', {8, 4, 2, 2, 2, 4, 8}},
-        {'*', {0, 21, 14, 31, 14, 21, 0}},
-        {'+', {0, 4, 4, 31, 4, 4, 0}},
-        {',', {0, 0, 0, 0, 0, 4, 8}},
-        {'-', {0, 0, 0, 31, 0, 0, 0}},
-        {'.', {0, 0, 0, 0, 0, 0, 4}},
-        {'/', {1, 2, 2, 4, 8, 8, 16}},
-        {'0', {14, 17, 19, 21, 25, 17, 14}},
-        {'1', {4, 12, 4, 4, 4, 4, 14}},
-        {'2', {14, 17, 1, 2, 4, 8, 31}},
-        {'3', {30, 1, 1, 14, 1, 1, 30}},
-        {'4', {2, 6, 10, 18, 31, 2, 2}},
-        {'5', {31, 16, 16, 30, 1, 1, 30}},
-        {'6', {14, 16, 16, 30, 17, 17, 14}},
-        {'7', {31, 1, 2, 4, 8, 8, 8}},
-        {'8', {14, 17, 17, 14, 17, 17, 14}},
-        {'9', {14, 17, 17, 15, 1, 1, 14}},
-        {':', {0, 4, 0, 0, 4, 0, 0}},
-        {';', {0, 4, 0, 0, 4, 4, 8}},
-        {'<', {1, 2, 4, 8, 4, 2, 1}},
-        {'=', {0, 0, 31, 0, 31, 0, 0}},
-        {'>', {16, 8, 4, 2, 4, 8, 16}},
-        {'?', {14, 17, 1, 2, 4, 0, 4}},
-        {'@', {14, 17, 23, 21, 23, 16, 14}},
-        {'A', {14, 17, 17, 31, 17, 17, 17}},
-        {'B', {30, 17, 17, 30, 17, 17, 30}},
-        {'C', {14, 17, 16, 16, 16, 17, 14}},
-        {'D', {30, 17, 17, 17, 17, 17, 30}},
-        {'E', {31, 16, 16, 30, 16, 16, 31}},
-        {'F', {31, 16, 16, 30, 16, 16, 16}},
-        {'G', {14, 17, 16, 23, 17, 17, 15}},
-        {'H', {17, 17, 17, 31, 17, 17, 17}},
-        {'I', {14, 4, 4, 4, 4, 4, 14}},
-        {'J', {7, 2, 2, 2, 2, 18, 12}},
-        {'K', {17, 18, 20, 24, 20, 18, 17}},
-        {'L', {16, 16, 16, 16, 16, 16, 31}},
-        {'M', {17, 27, 21, 21, 17, 17, 17}},
-        {'N', {17, 25, 21, 19, 17, 17, 17}},
-        {'O', {14, 17, 17, 17, 17, 17, 14}},
-        {'P', {30, 17, 17, 30, 16, 16, 16}},
-        {'Q', {14, 17, 17, 17, 21, 18, 13}},
-        {'R', {30, 17, 17, 30, 20, 18, 17}},
-        {'S', {15, 16, 16, 14, 1, 1, 30}},
-        {'T', {31, 4, 4, 4, 4, 4, 4}},
-        {'U', {17, 17, 17, 17, 17, 17, 14}},
-        {'V', {17, 17, 17, 17, 17, 10, 4}},
-        {'W', {17, 17, 17, 21, 21, 21, 10}},
-        {'X', {17, 17, 10, 4, 10, 17, 17}},
-        {'Y', {17, 17, 10, 4, 4, 4, 4}},
-        {'Z', {31, 1, 2, 4, 8, 16, 31}},
-        {'[', {14, 8, 8, 8, 8, 8, 14}},
-        {'\\', {16, 8, 8, 4, 2, 2, 1}},
-        {']', {14, 2, 2, 2, 2, 2, 14}},
-        {'^', {4, 10, 17, 0, 0, 0, 0}},
-        {'_', {0, 0, 0, 0, 0, 0, 31}},
-    };
-    constexpr int scale = 3, cellW = 7 * scale, cellH = 9 * scale;
-    Texture tex;
-    tex.width = fontColumns * cellW;
-    tex.height = fontRows * cellH;
-    tex.data.assign((size_t)tex.width * tex.height, 0u);
-    for (const Glyph& glyph : glyphs) {
-        int g = glyph.character - fontFirstChar;
-        int ox = (g % fontColumns) * cellW + scale;
-        int oy = (g / fontColumns) * cellH + scale;
-        for (int row = 0; row < 7; ++row) {
-            for (int col = 0; col < 5; ++col) {
-                if (!(glyph.rows[row] & (1 << (4 - col)))) continue;
-                for (int y = 0; y < scale; ++y)
-                    for (int x = 0; x < scale; ++x)
-                        tex.data[(size_t)(oy + row * scale + y) * tex.width +
-                                 ox + col * scale + x] = rgba(239, 244, 229);
-            }
-        }
-    }
-    std::vector<uint32_t> letters = tex.data;
-    for (int y = 1; y < tex.height - 1; ++y) {
-        for (int x = 1; x < tex.width - 1; ++x) {
-            size_t i = (size_t)y * tex.width + x;
-            if (letters[i]) continue;
-            bool touchesLetter = false;
-            for (int dy = -1; dy <= 1; ++dy)
-                for (int dx = -1; dx <= 1; ++dx)
-                    touchesLetter |= letters[(size_t)(y + dy) * tex.width + x + dx] != 0;
-            if (touchesLetter) tex.data[i] = rgba(8, 13, 13);
         }
     }
     return tex;

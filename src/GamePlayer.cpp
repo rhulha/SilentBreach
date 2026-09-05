@@ -109,7 +109,7 @@ void Game::update(float dt, const Input& input) {
     footstepTime -= dt;
     if (onGround && distance > 0.005f && footstepTime <= 0) {
         emitNoise({px,feet,pz},crouched ? 1.4f : 9.0f);
-        audio.playCue(Audio::Cue::Footstep,crouched ? 0.14f : 0.45f);
+        playCue(SoundCue::Footstep,crouched ? 0.14f : 0.45f);
         footstepTime = crouched ? 0.70f : 0.43f;
     }
 
@@ -185,7 +185,7 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
     }
     if (takedown && takedownTarget >= 0) {
         killEnemy((size_t)takedownTarget); silentKills++; takedownTime=0.65f;
-        audio.playCue(Audio::Cue::Takedown);
+        playCue(SoundCue::Takedown);
         emitNoise(p,2.0f); takedownTarget=-1;
         notification="SILENT TAKEDOWN"; notificationTime=1.8f;
     }
@@ -196,7 +196,7 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
         shutdownProgress = fminf(3.0f,shutdownProgress+dt);
         if (shutdownProgress >= 3.0f) {
             productionDisabled=true; canShutdown=false;
-            audio.playCue(Audio::Cue::Shutdown);
+            playCue(SoundCue::Shutdown);
             notification="PRODUCTION DISABLED. CLEAR THE REMAINING GUARDS."; notificationTime=4;
             emitNoise(shutdownPoint,18.0f);
         }

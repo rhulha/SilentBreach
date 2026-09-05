@@ -8,20 +8,12 @@
 #include "Audio.h"
 #include "ModelLoader.h"
 #include "WorldCollision.h"
+#include "Mesh.h"
 #include <directxmath.h>
 #include <vector>
 #include <string>
 
 using namespace DirectX;
-
-struct Mesh {
-    ID3D12Resource* vertexBuffer = nullptr;
-    ID3D12Resource* indexBuffer = nullptr;
-    ID3D12Resource* texture = nullptr;
-    D3D12_GPU_DESCRIPTOR_HANDLE textureSRV{};
-    uint32_t indexCount = 0;
-    uint32_t vertexCount = 0;
-};
 
 struct Tree {
     float x, z;
@@ -29,6 +21,7 @@ struct Tree {
 
 enum class GuardState { Patrol, Investigate, Combat, Search };
 enum class MissionState { Playing, Won, Dead };
+enum class SoundCue { Footstep, EnemyShot, Takedown, Shutdown, Alert, Count };
 
 struct Enemy {
     float x, z;    // world position on the terrain
@@ -77,9 +70,8 @@ private:
     void createHud();
     void updateEnemySkinning();
     void drawHudText();
-    Mesh buildMesh(const std::vector<Vertex>& verts,
-                   const std::vector<uint32_t>& indices,
-                   Texture texture);
+    void createSounds();
+    void playCue(SoundCue cue, float volume = 1.0f) { audio.playCue(static_cast<int>(cue), volume); }
 
     Renderer& renderer;
     Camera camera;

@@ -133,7 +133,7 @@ void Game::createCamp() {
     for (size_t i = 0; i < geometry.size(); ++i) {
         Geometry& mesh = geometry[i];
         if (!mesh.vertices.empty())
-            meshes.push_back(buildMesh(mesh.vertices,mesh.indices,TextureGen::generateSolid(4,colors[i])));
+            meshes.push_back(createMesh(renderer, mesh.vertices,mesh.indices,TextureGen::generateSolid(4,colors[i])));
     }
     // World labels use the same font atlas as mission feedback.
     Geometry labels;
@@ -155,6 +155,6 @@ void Game::createCamp() {
     };
     label("LAB / 01",0.85f,3.05f,44.665f,0.52f);
     label("POWER",7.12f,1.99f,52.865f,0.31f);
-    meshes.push_back(buildMesh(labels.vertices,labels.indices,TextureGen::generateFontAtlas()));
+    meshes.push_back(createMesh(renderer, labels.vertices,labels.indices,TextureGen::generateFontAtlas()));
     shutdownPoint = {8.0f,level+1.45f,51.0f};
 }

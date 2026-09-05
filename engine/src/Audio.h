@@ -7,15 +7,18 @@
 
 // Loads a PCM WAV once and plays it through a small pool of XAudio2 source
 // voices so rapid shots can overlap instead of cutting each other off.
+// Short in-memory cues (mono 16-bit at kCueSampleRate) share a second pool.
 class Audio {
 public:
+    static constexpr int kCueSampleRate = 22050;
+
     Audio();
     ~Audio();
 
     bool loadWav(const std::string& relativePath);
     void play();
-    enum class Cue { Footstep, EnemyShot, Takedown, Shutdown, Alert, Count };
-    void playCue(Cue cue, float volume = 1.0f, float pan = 0.0f);
+    int addCue(std::vector<int16_t> samples);
+    void playCue(int cue, float volume = 1.0f, float pan = 0.0f);
 
 private:
     Microsoft::WRL::ComPtr<IXAudio2> xaudio;
@@ -27,7 +30,7 @@ private:
     IXAudio2SourceVoice* voices[kPool] = {};
     int nextVoice = 0;
     bool ready = false;
-    std::vector<int16_t> cueSamples[static_cast<int>(Cue::Count)];
+    std::vector<std::vector<int16_t>> cueSamples;
     IXAudio2SourceVoice* cueVoices[kPool] = {};
     int nextCueVoice = 0;
 };

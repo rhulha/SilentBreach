@@ -3,7 +3,7 @@
 // onto the renderer's open command list (executed by finishInitialization).
 #include "Game.h"
 #include "GameInternal.h"
-#include "TextureGen.h"
+#include "GameTextures.h"
 #include "ModelLoader.h"
 #include <cmath>
 #include <string>
@@ -51,19 +51,6 @@ static void appendFlashQuad(std::vector<Vertex>& verts, std::vector<uint32_t>& i
     idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
 }
 
-Mesh Game::buildMesh(const std::vector<Vertex>& verts,
-                     const std::vector<uint32_t>& indices,
-                     Texture texture) {
-    Mesh mesh;
-    mesh.vertexBuffer = renderer.createVertexBuffer(verts.data(), verts.size() * sizeof(Vertex)).Detach();
-    mesh.indexBuffer = renderer.createIndexBuffer(indices.data(), indices.size() * sizeof(uint32_t)).Detach();
-    mesh.vertexCount = (uint32_t)verts.size();
-    mesh.indexCount = (uint32_t)indices.size();
-    mesh.texture = renderer.createTexture(texture.data.data(), texture.width, texture.height).Detach();
-    mesh.textureSRV = renderer.createTextureSRV(mesh.texture);
-    return mesh;
-}
-
 void Game::createTerrain() {
     int cells = heightmap.cells();
     float terrainSize = heightmap.worldSize();
@@ -106,7 +93,7 @@ void Game::createTerrain() {
         }
     }
 
-    meshes.push_back(buildMesh(verts, idx, TextureGen::generateGrass(128)));
+    meshes.push_back(createMesh(renderer,verts, idx, GameTextures::generateGrass(128)));
 }
 
 // Deterministic random per placement-grid cell, so a clump keeps the same
@@ -133,7 +120,7 @@ void Game::createGrass() {
     grassMesh.indexBuffer = renderer.createIndexBuffer(idx.data(), idx.size() * sizeof(uint32_t)).Detach();
     grassMesh.vertexBuffer = renderer.createDynamicBuffer((size_t)kGrassMaxClumps * 8 * sizeof(Vertex)).Detach();
 
-    Texture tex = TextureGen::generateGrassBlade(128);
+    Texture tex = GameTextures::generateGrassBlade(128);
     grassMesh.texture = renderer.createTexture(tex.data.data(), tex.width, tex.height).Detach();
     grassMesh.textureSRV = renderer.createTextureSRV(grassMesh.texture);
     grassVerts.reserve((size_t)kGrassMaxClumps * 8);
@@ -232,31 +219,6 @@ void Game::updateGrass() {
                                  grassVerts.size() * sizeof(Vertex));
 }
 
-// Box-average an RGBA image down until neither side exceeds maxDim. The tree
-// albedos ship at 1-2K but createTexture uploads a single mip, so distant
-// minification would alias and thrash the texture cache at full size.
-static void downsampleToMax(std::vector<uint32_t>& px, int& w, int& h, int maxDim) {
-    while ((w > maxDim || h > maxDim) && w >= 2 && h >= 2) {
-        int nw = w / 2, nh = h / 2;
-        std::vector<uint32_t> out((size_t)nw * nh);
-        for (int y = 0; y < nh; y++) {
-            for (int x = 0; x < nw; x++) {
-                uint32_t sum[4] = {0, 0, 0, 0};
-                for (int sy = 0; sy < 2; sy++) {
-                    for (int sx = 0; sx < 2; sx++) {
-                        uint32_t p = px[(size_t)(y * 2 + sy) * w + (x * 2 + sx)];
-                        for (int c = 0; c < 4; c++) sum[c] += (p >> (c * 8)) & 0xFF;
-                    }
-                }
-                out[(size_t)y * nw + x] = (sum[0] / 4) | (sum[1] / 4 << 8) | (sum[2] / 4 << 16) | (sum[3] / 4 << 24);
-            }
-        }
-        px = std::move(out);
-        w = nw;
-        h = nh;
-    }
-}
-
 void Game::createTrees() {
     float half = heightmap.worldSize() * 0.5f;
 
@@ -313,7 +275,9 @@ void Game::createTrees() {
         for (size_t i = 0; i < model.images.size(); i++) {
             GltfImage& im = model.images[i];
             if (im.pixels.empty()) continue;
-            downsampleToMax(im.pixels, im.width, im.height, 512);
+            // The tree albedos ship at 1-2K but createTexture uploads a single
+            // mip, so distant minification would alias at full size.
+            TextureGen::downsampleToMax(im.pixels, im.width, im.height, 512);
             ID3D12Resource* tex = renderer.createTexture(im.pixels.data(), im.width, im.height).Detach();
             imageSRVs[i] = renderer.createTextureSRV(tex);
             imageValid[i] = true;
@@ -414,12 +378,12 @@ void Game::createSky() {
     std::vector<Vertex> sunV;
     std::vector<uint32_t> sunI;
     buildFace(0, sunV, sunI);
-    meshes.push_back(buildMesh(sunV, sunI, TextureGen::generateSky(512, true)));
+    meshes.push_back(createMesh(renderer,sunV, sunI, GameTextures::generateSky(512, true)));
 
     std::vector<Vertex> skyV;
     std::vector<uint32_t> skyI;
     for (int fi = 1; fi < 5; fi++) buildFace(fi, skyV, skyI);
-    meshes.push_back(buildMesh(skyV, skyI, TextureGen::generateSky(512, false)));
+    meshes.push_back(createMesh(renderer,skyV, skyI, GameTextures::generateSky(512, false)));
 }
 
 void Game::createWeapon() {
@@ -476,7 +440,7 @@ void Game::createWeapon() {
             };
             uint32_t color = displayByte(sm.color.x) | (displayByte(sm.color.y) << 8) |
                              (displayByte(sm.color.z) << 16) | 0xFF000000u;
-            weaponParts.push_back(buildMesh(verts, sm.indices, TextureGen::generateSolid(1, color)));
+            weaponParts.push_back(createMesh(renderer,verts, sm.indices, TextureGen::generateSolid(1, color)));
             triangles += sm.indices.size() / 3;
         }
         weaponModelLoaded = !weaponParts.empty();
@@ -497,7 +461,7 @@ void Game::createWeapon() {
         appendBoxExt(v, idx, 0.009f, 0.044f, 0.010f, 0.004f, 0.008f, 0.008f);
         appendBoxExt(v, idx, 0.0f, 0.044f, 0.190f, 0.003f, 0.008f, 0.006f); // front sight
         for (Vertex& vertex : v) vertex.position = place(vertex.position);
-        weaponParts.push_back(buildMesh(v, idx, TextureGen::generateGunmetal(64)));
+        weaponParts.push_back(createMesh(renderer,v, idx, GameTextures::generateGunmetal(64)));
     }
 
     // Keep the suppressed flash attached to the authored bore and end cap.
@@ -508,5 +472,5 @@ void Game::createWeapon() {
         appendFlashQuad(fv, fi, muzzle.x, muzzle.y, muzzle.z + 0.006f + i * 0.002f,
                         i * (XM_PI / 3.0f), 0.042f, 0.014f);
     }
-    flashMesh = buildMesh(fv, fi, TextureGen::generateMuzzleFlash(64));
+    flashMesh = createMesh(renderer,fv, fi, GameTextures::generateMuzzleFlash(64));
 }
