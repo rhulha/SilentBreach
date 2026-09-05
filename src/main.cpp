@@ -32,7 +32,7 @@ LRESULT CALLBACK Window::windowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
             PostQuitMessage(0);
             return 0;
         case WM_SETFOCUS:
-            pThis->captureMouse();
+            if (pThis->gameplayCapture) pThis->captureMouse();
             return 0;
         case WM_KILLFOCUS:
             pThis->releaseMouse();
@@ -42,7 +42,7 @@ LRESULT CALLBACK Window::windowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     return DefWindowProc(hwnd, msg, wparam, lparam);
 }
 
-Window::Window(int w, int h, const std::string& title) : width(w), height(h) {
+Window::Window(int w, int h, const std::string& title, bool visible) : width(w), height(h) {
     const wchar_t CLASS_NAME[] = L"DirectXFPS";
 
     WNDCLASS wc = {};
@@ -55,7 +55,7 @@ Window::Window(int w, int h, const std::string& title) : width(w), height(h) {
 
     std::wstring wtitle(title.begin(), title.end());
 
-    hwnd = CreateWindowEx(0, CLASS_NAME, wtitle.c_str(), WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+    hwnd = CreateWindowEx(0, CLASS_NAME, wtitle.c_str(), WS_OVERLAPPEDWINDOW | (visible ? WS_VISIBLE : 0),
                           CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr,
                           GetModuleHandle(nullptr), this);
 
@@ -70,6 +70,7 @@ Window::Window(int w, int h, const std::string& title) : width(w), height(h) {
 }
 
 Window::~Window() {
+    releaseMouse();
     if (hwnd) DestroyWindow(hwnd);
 }
 
@@ -100,6 +101,13 @@ void Window::releaseMouse() {
     while (ShowCursor(TRUE) < 0) {}
 }
 
+void Window::setGameplayCapture(bool enabled) {
+    if (gameplayCapture == enabled) return;
+    gameplayCapture=enabled;
+    if (enabled && GetForegroundWindow()==hwnd) captureMouse();
+    else releaseMouse();
+}
+
 void Window::toggleFullscreen() {
     DWORD style = GetWindowLong(hwnd, GWL_STYLE);
     if (isFullscreen) {
@@ -115,11 +123,12 @@ void Window::toggleFullscreen() {
     captureMouse();
 }
 
-int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
+    const bool selfTest = std::string(arguments).find("--self-test") != std::string::npos;
     try {
         g_debugLog << "Starting app..." << std::endl << std::flush;
         OutputDebugStringA("Creating window...\n");
-        Window window(1280, 720, "DirectX 12 FPS");
+        Window window(1280, 720, "Silent Breach - Jungle Lab", !selfTest);
         g_debugLog << "Window created" << std::endl << std::flush;
 
         g_debugLog << "Creating renderer..." << std::endl << std::flush;
@@ -134,6 +143,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         g_debugLog << "Creating game..." << std::endl << std::flush;
         Game game(renderer);
         g_debugLog << "Game created" << std::endl << std::flush;
+        if (selfTest) return game.runEncounterChecks() ? 0 : 2;
 
         g_debugLog << "Registering window..." << std::endl << std::flush;
         input.registerWindow(window.getHandle());
@@ -144,6 +154,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         g_debugLog << "Game loop: starting" << std::endl << std::flush;
 
         int frameCount = 0;
+        bool previousFullscreen = false;
         while (true) {
             frameCount++;
             if (frameCount <= 5) {
@@ -182,6 +193,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
 
             try {
                 game.update(dt, input);
+                window.setGameplayCapture(game.capturesMouse());
                 game.render();
                 input.resetMouseDelta();
             } catch (const std::exception& e) {
@@ -194,10 +206,11 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
                 break;
             }
 
-            if (input.isKeyPressed(VK_F11)) {
+            bool fullscreen = input.isKeyPressed(VK_F11);
+            if (fullscreen && !previousFullscreen) {
                 window.toggleFullscreen();
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
+            previousFullscreen = fullscreen;
 
             if (frameCount <= 5) {
                 g_debugLog << "Frame " << frameCount << ": done" << std::endl << std::flush;
@@ -211,12 +224,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
         g_debugLog << msg << std::endl << std::flush;
         OutputDebugStringA(msg.c_str());
         OutputDebugStringA("\n");
-        MessageBoxA(nullptr, e.what(), "DirectXFPS Error", MB_OK | MB_ICONERROR);
+        if (!selfTest) MessageBoxA(nullptr, e.what(), "DirectXFPS Error", MB_OK | MB_ICONERROR);
         return 1;
     } catch (...) {
         g_debugLog << "UNKNOWN EXCEPTION CAUGHT" << std::endl << std::flush;
         OutputDebugStringA("Unknown exception caught\n");
-        MessageBoxA(nullptr, "Unknown error occurred", "DirectXFPS Error", MB_OK | MB_ICONERROR);
+        if (!selfTest) MessageBoxA(nullptr, "Unknown error occurred", "DirectXFPS Error", MB_OK | MB_ICONERROR);
         return 1;
     }
 }

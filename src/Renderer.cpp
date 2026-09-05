@@ -524,6 +524,7 @@ void Renderer::updateHudConstantBuffer() {
 }
 
 void Renderer::captureCurrentFrame(const std::string& filename) {
+    LogToFile(("Capture requested: " + filename).c_str());
     D3D12_RESOURCE_DESC sourceDesc = renderTargets[frameIndex]->GetDesc();
 
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
@@ -614,7 +615,7 @@ void Renderer::saveReadbackAsBmp(const PendingCapture& capture, const void* pixe
 
     std::ofstream file(capture.filename, std::ios::binary);
     if (!file.is_open()) {
-        return;
+        throw std::runtime_error("Cannot write capture: " + capture.filename);
     }
 
     const uint32_t rowBytes = capture.width * 4;
@@ -633,18 +634,31 @@ void Renderer::saveReadbackAsBmp(const PendingCapture& capture, const void* pixe
     file.write(reinterpret_cast<const char*>(&header), sizeof(header));
 
     const uint8_t* src = static_cast<const uint8_t*>(pixelData);
+    std::vector<uint8_t> row(rowBytes);
     for (UINT y = 0; y < capture.height; ++y) {
-        file.write(reinterpret_cast<const char*>(src + y * capture.rowPitch), rowBytes);
+        const uint8_t* rgba = src + y * capture.rowPitch;
+        for (UINT x = 0; x < capture.width; ++x) {
+            row[x*4] = rgba[x*4+2]; row[x*4+1] = rgba[x*4+1];
+            row[x*4+2] = rgba[x*4]; row[x*4+3] = 255;
+        }
+        file.write(reinterpret_cast<const char*>(row.data()), rowBytes);
     }
 }
 
 void Renderer::flushPendingCaptures() {
     for (const PendingCapture& capture : pendingCaptures) {
         void* ptr = nullptr;
-        D3D12_RANGE readRange = {0, static_cast<SIZE_T>(capture.rowPitch) * capture.height};
-        if (SUCCEEDED(capture.readbackBuffer->Map(0, &readRange, &ptr))) {
+        // GetCopyableFootprints omits padding after the last row. Mapping a
+        // full rowPitch * height exceeds that allocation for non-aligned widths.
+        D3D12_RANGE readRange = {0, static_cast<SIZE_T>(capture.readbackBuffer->GetDesc().Width)};
+        HRESULT hr = capture.readbackBuffer->Map(0, &readRange, &ptr);
+        if (SUCCEEDED(hr)) {
             saveReadbackAsBmp(capture, ptr);
             capture.readbackBuffer->Unmap(0, nullptr);
+        } else {
+            char message[160];
+            sprintf_s(message,"Capture map failed: 0x%08X; device: 0x%08X",hr,device->GetDeviceRemovedReason());
+            throw std::runtime_error(message);
         }
     }
 

@@ -58,7 +58,7 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <WarningLevel>Level4</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>_DEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>_DEBUG;_WINDOWS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
     </ClCompile>
@@ -80,7 +80,7 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>NDEBUG;_WINDOWS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>NDEBUG;_WINDOWS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
     </ClCompile>
@@ -103,6 +103,11 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
     <ClCompile Include="src\Camera.cpp" />
     <ClCompile Include="src\Input.cpp" />
     <ClCompile Include="src\Game.cpp" />
+    <ClCompile Include="src\GamePlayer.cpp" />
+    <ClCompile Include="src\GameAI.cpp" />
+    <ClCompile Include="src\GameWorld.cpp" />
+    <ClCompile Include="src\GameChecks.cpp" />
+    <ClCompile Include="src\WorldCollision.cpp" />
     <ClCompile Include="src\GameScene.cpp" />
     <ClCompile Include="src\GameEnemies.cpp" />
     <ClCompile Include="src\GameHud.cpp" />
@@ -118,6 +123,8 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
     <ClInclude Include="src\Camera.h" />
     <ClInclude Include="src\Input.h" />
     <ClInclude Include="src\Game.h" />
+    <ClInclude Include="src\WorldCollision.h" />
+    <ClInclude Include="src\CombatMath.h" />
     <ClInclude Include="src\GameInternal.h" />
     <ClInclude Include="src\TextureGen.h" />
     <ClInclude Include="src\ScreenCapture.h" />

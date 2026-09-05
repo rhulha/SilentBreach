@@ -1,10 +1,11 @@
 #include "Heightmap.h"
 #include <cmath>
 #include <algorithm>
+#include <cstdint>
 
 static float hash2(int x, int z) {
-    int n = x * 374761393 + z * 668265263;
-    n = (n ^ (n >> 13)) * 1274126177;
+    uint32_t n = uint32_t(x) * 374761393u + uint32_t(z) * 668265263u;
+    n = (n ^ (n >> 13)) * 1274126177u;
     n = n ^ (n >> 16);
     return (n & 0x7fffffff) / float(0x7fffffff);
 }
@@ -75,7 +76,30 @@ float Heightmap::heightAt(float worldX, float worldZ) const {
     float h01 = at(x0, z0 + 1);
     float h11 = at(x0 + 1, z0 + 1);
 
-    float a = h00 + (h10 - h00) * fx;
-    float b = h01 + (h11 - h01) * fx;
-    return a + (b - a) * fz;
+    // Match createTerrain's a,c,b / b,c,d triangles exactly. Bilinear
+    // interpolation can place feet or bullet hits above/below that surface.
+    if (fx + fz <= 1.0f)
+        return h00 + (h10 - h00) * fx + (h01 - h00) * fz;
+    return h11 + (h01 - h11) * (1.0f - fx) + (h10 - h11) * (1.0f - fz);
+}
+
+void Heightmap::flattenArea(float centerX, float centerZ, float halfWidth,
+                           float halfDepth, float blendWidth) {
+    const float level = heightAt(centerX, centerZ);
+    const float half = world * 0.5f;
+    for (int iz = 0; iz <= gridCells; ++iz) {
+        for (int ix = 0; ix <= gridCells; ++ix) {
+            const float x = -half + float(ix) / gridCells * world;
+            const float z = -half + float(iz) / gridCells * world;
+            const float dx = std::max(0.0f, fabsf(x - centerX) - halfWidth);
+            const float dz = std::max(0.0f, fabsf(z - centerZ) - halfDepth);
+            const float outside = std::max(dx, dz);
+            if (outside > blendWidth) continue;
+            const float weight = blendWidth > 0.0f
+                ? 1.0f - smootherstep(std::clamp(outside / blendWidth, 0.0f, 1.0f))
+                : (outside == 0.0f ? 1.0f : 0.0f);
+            float& h = heights[(size_t)iz * (gridCells + 1) + ix];
+            h += (level - h) * weight;
+        }
+    }
 }

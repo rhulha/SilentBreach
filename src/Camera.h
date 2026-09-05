@@ -10,7 +10,9 @@ public:
     void update(float dt);
     void setAspectRatio(float ar) { aspectRatio = ar; }
 
-    void move(float forward, float right, float dt, bool grounded);
+    void move(float forward, float right, float dt, bool grounded, float speedScale = 1.0f);
+    void reset(FXMVECTOR p) { position = p; velocity = XMVectorZero(); pitch = 0.0f; yaw = XM_PIDIV2; }
+    void setFov(float value) { fov = value; }
     void rotate(float pitchDelta, float yawDelta);
 
     XMMATRIX getViewMatrix() const;
@@ -23,7 +25,7 @@ private:
     XMVECTOR position = XMVectorSet(0.0f, 1.5f, -3.0f, 1.0f);
     XMVECTOR velocity = XMVectorZero(); // horizontal (XZ) momentum
     float pitch = 0.0f, yaw = XM_PIDIV2;
-    float speed = 8.0f;
+    float speed = 4.2f;
     float accel = 30.0f;       // m/s² toward the wanted velocity while keys are held
     float decelGround = 24.0f; // m/s² braking once input stops, feet planted
     float decelAir = 14.0f;    // m/s² braking mid-air, less grip

@@ -14,6 +14,8 @@ public:
 
     bool loadWav(const std::string& relativePath);
     void play();
+    enum class Cue { Footstep, EnemyShot, Takedown, Shutdown, Alert, Count };
+    void playCue(Cue cue, float volume = 1.0f, float pan = 0.0f);
 
 private:
     Microsoft::WRL::ComPtr<IXAudio2> xaudio;
@@ -25,4 +27,7 @@ private:
     IXAudio2SourceVoice* voices[kPool] = {};
     int nextVoice = 0;
     bool ready = false;
+    std::vector<int16_t> cueSamples[static_cast<int>(Cue::Count)];
+    IXAudio2SourceVoice* cueVoices[kPool] = {};
+    int nextCueVoice = 0;
 };

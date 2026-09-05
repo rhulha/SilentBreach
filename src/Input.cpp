@@ -5,6 +5,7 @@ Input::Input() = default;
 Input::~Input() = default;
 
 void Input::registerWindow(HWND hwnd) {
+    window = hwnd;
     RAWINPUTDEVICE rid;
     rid.usUsagePage = 0x01;
     rid.usUsage = 0x02;
@@ -29,5 +30,5 @@ void Input::processRawInput(LPARAM lparam) {
 }
 
 bool Input::isKeyPressed(int vk) const {
-    return (GetAsyncKeyState(vk) & 0x8000) != 0;
+    return window && GetForegroundWindow() == window && (GetAsyncKeyState(vk) & 0x8000) != 0;
 }

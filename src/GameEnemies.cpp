@@ -1,6 +1,6 @@
 // Enemy setup and per-frame CPU skinning: loads the soldier GLB once, uploads
 // its textures, sizes it to human height, and re-poses the shared mesh into
-// dynamic vertex buffers every frame (all instances draw the same pose).
+// dynamic vertex buffers every frame (each guard has an independent pose).
 #include "Game.h"
 #include "GameInternal.h"
 #include "ModelLoader.h"
@@ -49,6 +49,7 @@ void Game::createEnemies() {
         const GltfImage& im = enemyModel.images[i];
         if (im.pixels.empty()) continue;
         ID3D12Resource* tex = renderer.createTexture(im.pixels.data(), im.width, im.height).Detach();
+        enemyTextures.push_back(tex);
         imageSRVs[i] = renderer.createTextureSRV(tex);
         imageValid[i] = true;
     }
@@ -73,23 +74,16 @@ void Game::createEnemies() {
         enemyParts.push_back(part);
     }
 
-    const int enemyCount = 3;
-    float half = heightmap.worldSize() * 0.5f;
+    const int enemyCount = 6;
     for (int e = 0; e < enemyCount; e++) {
-        float ex = (hashRand(e * 2 + 501) * 2.0f - 1.0f) * (half - 16.0f);
-        float ez = (hashRand(e * 2 + 502) * 2.0f - 1.0f) * (half - 16.0f);
-        if (ex * ex + ez * ez < 225.0f) ez += 18.0f; // keep clear of the spawn point
-        Enemy en{ex, ez, hashRand(e * 3 + 777) * XM_2PI};
-        en.animIndex = enemyWalkAnim;
-        en.animTime = hashRand(e * 13 + 31) * 2.0f; // desync the walk cycles
-        enemies.push_back(en);
+        enemies.push_back(Enemy{});
 
         std::vector<ID3D12Resource*> vbs;
         for (const SkinnedMesh& sm : enemyModel.meshes)
             vbs.push_back(renderer.createDynamicBuffer(sm.vertices.size() * sizeof(Vertex)).Detach());
         enemyVertexBuffers.push_back(std::move(vbs));
     }
-
+    resetEnemies();
     GameLogToFile("createEnemies: placed enemies");
 }
 

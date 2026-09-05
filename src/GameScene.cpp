@@ -66,8 +66,8 @@ Mesh Game::buildMesh(const std::vector<Vertex>& verts,
 
 void Game::createTerrain() {
     int cells = heightmap.cells();
-    float world = heightmap.worldSize();
-    float half = world * 0.5f;
+    float terrainSize = heightmap.worldSize();
+    float half = terrainSize * 0.5f;
     int stride = cells + 1;
 
     // Height sample clamped to the grid edge, for central-difference normals.
@@ -76,14 +76,14 @@ void Game::createTerrain() {
         iz = iz < 0 ? 0 : (iz > cells ? cells : iz);
         return heightmap.at(ix, iz);
     };
-    float step = world / cells;
+    float step = terrainSize / cells;
 
     std::vector<Vertex> verts;
     verts.reserve((size_t)stride * stride);
     for (int iz = 0; iz <= cells; iz++) {
         for (int ix = 0; ix <= cells; ix++) {
-            float x = -half + (float)ix / cells * world;
-            float z = -half + (float)iz / cells * world;
+            float x = -half + (float)ix / cells * terrainSize;
+            float z = -half + (float)iz / cells * terrainSize;
             float y = heightmap.at(ix, iz);
             float nx = h(ix - 1, iz) - h(ix + 1, iz);
             float nz = h(ix, iz - 1) - h(ix, iz + 1);
@@ -187,6 +187,9 @@ void Game::updateGrass() {
             float x = ((float)i + cellRand(i, j, 0)) * grassSpacing;
             float z = ((float)j + cellRand(i, j, 1)) * grassSpacing;
             if (fabsf(x) > limit || fabsf(z) > limit) continue;
+            if (fabsf(x) < 21.0f && z > 25.0f && z < 67.0f) continue;
+            if (fabsf(x) < 2.5f && z > -6.0f && z < 26.0f) continue;
+            if (x > -27.0f && x < -19.0f && z > 44.0f && z < 48.0f) continue;
 
             float dx = x - camX, dz = z - camZ;
             float dist = sqrtf(dx * dx + dz * dz);
@@ -345,6 +348,11 @@ void Game::createTrees() {
         float x = (hashRand(i * 2 + 1) * 2.0f - 1.0f) * (half - 12.0f);
         float z = (hashRand(i * 2 + 2) * 2.0f - 1.0f) * (half - 12.0f);
         if (x * x + z * z < 100.0f) continue; // keep the spawn area clear
+        // Canopies have a margin around the clearing. Both the front path and
+        // the western flank stay physically reachable from the insertion point.
+        if (fabsf(x) < 29.0f && z > 17.0f && z < 75.0f) continue;
+        if (fabsf(x) < 7.0f && z > -12.0f && z < 23.0f) continue;
+        if (x > -30.0f && x < -22.0f && z > 8.0f && z < 50.0f) continue;
         trees.push_back({x, z});
 
         float groundY = heightmap.heightAt(x, z) - 0.3f;
@@ -415,20 +423,90 @@ void Game::createSky() {
 }
 
 void Game::createWeapon() {
-    // Built in view space: camera at the origin looking down +z, +x right, +y up.
-    std::vector<Vertex> v;
-    std::vector<uint32_t> idx;
-    appendBoxExt(v, idx, 0.32f, -0.34f, 0.85f, 0.07f, 0.08f, 0.20f); // receiver
-    appendBoxExt(v, idx, 0.32f, -0.30f, 1.15f, 0.03f, 0.035f, 0.22f); // barrel
-    appendBoxExt(v, idx, 0.32f, -0.48f, 0.74f, 0.05f, 0.10f, 0.06f); // grip
-    weaponMesh = buildMesh(v, idx, TextureGen::generateGunmetal(64));
+    // Blender authors X right, Y forward, Z up. glTF exports X right, Y up,
+    // Z back; the Z reflection below produces the engine's +Z muzzle direction.
+    // Bake only the fixed placement into vertices: recoil/reload/ADS continue
+    // to use the weapon constant buffer, independent of the world camera.
+    auto place = [&](XMFLOAT3 p) {
+        return XMFLOAT3(weaponOffset.x + p.x * weaponScale,
+                        weaponOffset.y + p.y * weaponScale,
+                        weaponOffset.z + p.z * weaponScale);
+    };
+    SkinnedModel model;
+    if (loadSkinnedGlb("models\\suppressed_pistol.glb", model)) {
+        std::vector<GltfMat> globals;
+        poseAnimation(model, -1, 0.0f, globals);
+        size_t triangles = 0;
+        for (const SkinnedMesh& sm : model.meshes) {
+            if (sm.vertices.empty() || sm.indices.empty() ||
+                sm.node < 0 || sm.node >= (int)globals.size()) continue;
 
-    // Muzzle-flash star at the barrel tip, three crossed quads.
+            std::vector<GltfMat> joints;
+            if (sm.skin >= 0) buildJointMatrices(model, sm.skin, globals, joints);
+            std::vector<XMFLOAT3> positions, normals;
+            skinMesh(sm, joints, positions, normals);
+
+            const GltfMat& g = globals[sm.node];
+            // Reading a column-major glTF matrix as rows transposes it into
+            // DirectX's row-vector convention. Inverse transpose preserves
+            // beveled normals even on nodes with nonuniform authoring scales.
+            XMMATRIX node = XMMatrixSet(g[0], g[1], g[2], g[3],
+                g[4], g[5], g[6], g[7], g[8], g[9], g[10], g[11],
+                g[12], g[13], g[14], g[15]);
+            if (sm.skin >= 0) node = XMMatrixIdentity(); // joint matrices already include globals
+            XMMATRIX normalTransform = XMMatrixTranspose(XMMatrixInverse(nullptr, node));
+            std::vector<Vertex> verts(positions.size());
+            for (size_t i = 0; i < positions.size(); ++i) {
+                XMFLOAT3 p, n;
+                XMStoreFloat3(&p, XMVector3TransformCoord(XMLoadFloat3(&positions[i]), node));
+                XMStoreFloat3(&n, XMVector3Normalize(
+                    XMVector3TransformNormal(XMLoadFloat3(&normals[i]), normalTransform)));
+                verts[i] = {place(XMFLOAT3(p.x, p.y, -p.z)), sm.vertices[i].uv,
+                            XMFLOAT3(n.x, n.y, -n.z)};
+            }
+
+            // Material factors are linear in glTF. This renderer's procedural
+            // textures and UNORM backbuffer use display-space colors, so encode
+            // factors the same way before applying the existing diffuse light.
+            auto displayByte = [](float linear) -> uint32_t {
+                linear = fminf(fmaxf(linear, 0.0f), 1.0f);
+                float srgb = linear <= 0.0031308f ? linear * 12.92f
+                    : 1.055f * powf(linear, 1.0f / 2.4f) - 0.055f;
+                return (uint32_t)(srgb * 255.0f + 0.5f);
+            };
+            uint32_t color = displayByte(sm.color.x) | (displayByte(sm.color.y) << 8) |
+                             (displayByte(sm.color.z) << 16) | 0xFF000000u;
+            weaponParts.push_back(buildMesh(verts, sm.indices, TextureGen::generateSolid(1, color)));
+            triangles += sm.indices.size() / 3;
+        }
+        weaponModelLoaded = !weaponParts.empty();
+        if (weaponModelLoaded) {
+            GameLogToFile(("createWeapon: loaded models\\suppressed_pistol.glb (" +
+                std::to_string(weaponParts.size()) + " material parts, " +
+                std::to_string(triangles) + " triangles)").c_str());
+        }
+    }
+    if (!weaponModelLoaded) {
+        GameLogToFile("createWeapon: failed to load pistol geometry; using primitive fallback");
+        std::vector<Vertex> v;
+        std::vector<uint32_t> idx;
+        appendBoxExt(v, idx, 0.0f, 0.008f, 0.100f, 0.020f, 0.028f, 0.103f); // slide
+        appendBoxExt(v, idx, 0.0f, -0.068f, 0.030f, 0.015f, 0.055f, 0.027f); // grip
+        appendBoxExt(v, idx, 0.0f, weaponBoreHeight, 0.287f, 0.019f, 0.019f, 0.083f); // suppressor
+        appendBoxExt(v, idx, -0.009f, 0.044f, 0.010f, 0.004f, 0.008f, 0.008f); // rear notch
+        appendBoxExt(v, idx, 0.009f, 0.044f, 0.010f, 0.004f, 0.008f, 0.008f);
+        appendBoxExt(v, idx, 0.0f, 0.044f, 0.190f, 0.003f, 0.008f, 0.006f); // front sight
+        for (Vertex& vertex : v) vertex.position = place(vertex.position);
+        weaponParts.push_back(buildMesh(v, idx, TextureGen::generateGunmetal(64)));
+    }
+
+    // Keep the suppressed flash attached to the authored bore and end cap.
     std::vector<Vertex> fv;
     std::vector<uint32_t> fi;
-    float mx = 0.32f, my = -0.30f, mz = 1.40f;
+    const XMFLOAT3 muzzle = place(XMFLOAT3(0.0f, weaponBoreHeight, weaponMuzzleForward));
     for (int i = 0; i < 3; i++) {
-        appendFlashQuad(fv, fi, mx, my, mz + i * 0.002f, i * (XM_PI / 3.0f), 0.13f, 0.04f);
+        appendFlashQuad(fv, fi, muzzle.x, muzzle.y, muzzle.z + 0.006f + i * 0.002f,
+                        i * (XM_PI / 3.0f), 0.042f, 0.014f);
     }
     flashMesh = buildMesh(fv, fi, TextureGen::generateMuzzleFlash(64));
 }

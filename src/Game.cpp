@@ -6,40 +6,25 @@
 #include <cmath>
 #include <algorithm>
 #include <string>
-
-// Closest-approach test between the aim ray and a vertical body capsule
-// [a,b] with radius r (segment-segment distance, Ericson 5.1.9). Returns the
-// distance along the ray when it passes within r — a hit — else -1.
-static float rayCapsuleHit(FXMVECTOR ro, FXMVECTOR rd, FXMVECTOR a, XMVECTOR b, float r) {
-    const float range = 120.0f; // pistol reach in meters
-    XMVECTOR d1 = XMVectorScale(rd, range);
-    XMVECTOR d2 = XMVectorSubtract(b, a);
-    XMVECTOR rv = XMVectorSubtract(ro, a);
-    float A = range * range;
-    float e = XMVectorGetX(XMVector3Dot(d2, d2));
-    float f = XMVectorGetX(XMVector3Dot(d2, rv));
-    float c = XMVectorGetX(XMVector3Dot(d1, rv));
-    float bb = XMVectorGetX(XMVector3Dot(d1, d2));
-    float denom = A * e - bb * bb;
-    float s = denom > 1e-6f ? std::clamp((bb * f - c * e) / denom, 0.0f, 1.0f) : 0.0f;
-    float t = std::clamp((bb * s + f) / e, 0.0f, 1.0f);
-    s = std::clamp((bb * t - c) / A, 0.0f, 1.0f);
-    XMVECTOR onRay = XMVectorAdd(ro, XMVectorScale(d1, s));
-    XMVECTOR onBody = XMVectorAdd(a, XMVectorScale(d2, t));
-    float dist = XMVectorGetX(XMVector3Length(XMVectorSubtract(onRay, onBody)));
-    return dist <= r ? s * range : -1.0f;
-}
+#include <unordered_set>
 
 Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: start");
     camera.setAspectRatio(16.0f / 9.0f);
 
+    heightmap.flattenArea(0.0f, 46.0f, 25.0f, 25.0f);
+    world.setTerrain(&heightmap);
     createTerrain();
     GameLogToFile("Game constructor: terrain created");
     createGrass();
     GameLogToFile("Game constructor: grass created");
     createTrees();
     GameLogToFile("Game constructor: trees created");
+    for (const Tree& t : trees) {
+        float y = heightmap.heightAt(t.x, t.z);
+        world.addBox({{t.x - 0.65f, y, t.z - 0.65f}, {t.x + 0.65f, y + 8.0f, t.z + 0.65f}});
+    }
+    createCamp();
     createEnemies();
     GameLogToFile("Game constructor: enemies created");
     createSky();
@@ -51,150 +36,28 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     audio.loadWav("sounds\\silenced.wav");
     GameLogToFile("Game constructor: audio loaded");
 
-    float ground = heightmap.heightAt(0.0f, 0.0f);
-    camera.setPosition(XMVectorSet(0.0f, ground + eyeHeight, 0.0f, 1.0f));
+    resetEncounter();
 
     renderer.finishInitialization();
     GameLogToFile("Game constructor: renderer finalized");
 }
 
 Game::~Game() {
-}
-
-void Game::update(float dt, const Input& input) {
-    float forward = 0, right = 0;
-    if (input.isKeyPressed('W')) forward += 1;
-    if (input.isKeyPressed('S')) forward -= 1;
-    if (input.isKeyPressed('A')) right -= 1;
-    if (input.isKeyPressed('D')) right += 1;
-
-    camera.move(forward, right, dt, onGround);
-    camera.rotate(-(float)input.getMouseDeltaY(), -(float)input.getMouseDeltaX());
-
-    XMVECTOR pos = camera.getPosition();
-    float px = XMVectorGetX(pos);
-    float pz = XMVectorGetZ(pos);
-
-    // Push the player out of any tree they walked into (simple radial collision).
-    for (const Tree& t : trees) {
-        float dx = px - t.x;
-        float dz = pz - t.z;
-        float d2 = dx * dx + dz * dz;
-        if (d2 < treeRadius * treeRadius && d2 > 1e-5f) {
-            float d = sqrtf(d2);
-            px = t.x + dx / d * treeRadius;
-            pz = t.z + dz / d * treeRadius;
-        }
-    }
-
-    // Keep the player inside the terrain patch.
-    float limit = heightmap.worldSize() * 0.5f - 2.0f;
-    px = std::clamp(px, -limit, limit);
-    pz = std::clamp(pz, -limit, limit);
-
-    // Jumping and gravity. Space launches the player when grounded; the eye
-    // position falls under gravity until it lands back on the heightmap.
-    float groundEye = heightmap.heightAt(px, pz) + eyeHeight;
-    if (input.isKeyPressed(VK_SPACE) && onGround) {
-        verticalVelocity = jumpSpeed;
-        onGround = false;
-    }
-    verticalVelocity -= gravity * dt;
-    float py = XMVectorGetY(pos) + verticalVelocity * dt;
-    if (py <= groundEye) {
-        py = groundEye;
-        verticalVelocity = 0.0f;
-        onGround = true;
-    }
-    camera.setPosition(XMVectorSet(px, py, pz, 1.0f));
-
-    // Enemies turn to face the player and walk toward them, stopping just
-    // short; each plays its own clip (walk while moving, idle when stopped).
-    for (Enemy& en : enemies) {
-        if (en.health <= 0) {
-            en.fallTime += dt; // corpses only advance their fall animation
-            continue;
-        }
-        en.animTime += dt;
-        float dx = px - en.x;
-        float dz = pz - en.z;
-        float dist = sqrtf(dx * dx + dz * dz);
-        if (dist > 1e-4f) {
-            en.yaw = atan2f(dx, dz); // model forward (+Z at yaw 0) points at the player
-            if (dist > enemyStopDistance) {
-                float step = enemySpeed * dt;
-                en.x += dx / dist * step;
-                en.z += dz / dist * step;
-                en.animIndex = enemyWalkAnim;
-            } else {
-                en.animIndex = enemyIdleAnim;
-            }
-        }
-    }
-
-    // Reloading: refills the magazine from the reserve when the animation ends.
-    bool reloading = reloadTime > 0.0f;
-    if (reloading) {
-        reloadTime -= dt;
-        if (reloadTime <= 0.0f) {
-            reloadTime = 0.0f;
-            int need = magSize - magAmmo;
-            int take = need < reserveAmmo ? need : reserveAmmo;
-            magAmmo += take;
-            reserveAmmo -= take;
-        }
-    }
-
-    // Manual reload with R.
-    if (input.isKeyPressed('R') && !reloading && magAmmo < magSize && reserveAmmo > 0) {
-        reloadTime = reloadDuration;
-        reloading = true;
-    }
-
-    // Shooting: left mouse fires, rate-limited, triggering recoil, flash, sound.
-    if (input.isKeyPressed(VK_LBUTTON) && fireCooldown <= 0.0f && !reloading) {
-        if (magAmmo > 0) {
-            fireCooldown = fireRate;
-            recoilTime = recoilDuration;
-            flashTime = flashDuration;
-            audio.play();
-            magAmmo--;
-
-            // Hit-scan: the nearest living enemy whose body capsule crosses
-            // the aim ray takes the shot.
-            XMVECTOR ro = camera.getPosition();
-            XMVECTOR rd = camera.getForward();
-            int hit = -1;
-            float hitT = 1e9f;
-            for (size_t i = 0; i < enemies.size(); i++) {
-                if (enemies[i].health <= 0) continue;
-                float gy = heightmap.heightAt(enemies[i].x, enemies[i].z);
-                XMVECTOR a = XMVectorSet(enemies[i].x, gy + 0.4f, enemies[i].z, 1.0f);
-                XMVECTOR b = XMVectorSet(enemies[i].x, gy + 1.9f, enemies[i].z, 1.0f);
-                float t = rayCapsuleHit(ro, rd, a, b, enemyHitRadius);
-                if (t >= 0.0f && t < hitT) {
-                    hitT = t;
-                    hit = (int)i;
-                }
-            }
-            if (hit >= 0) {
-                enemies[hit].health -= shotDamage;
-                if (enemies[hit].health <= 0) {
-                    enemies[hit].animIndex = enemyIdleAnim; // corpses settle in the neutral pose
-                    GameLogToFile("enemy down");
-                }
-            }
-        } else if (reserveAmmo > 0) {
-            reloadTime = reloadDuration; // auto-reload on an empty magazine
-        }
-    }
-    fireCooldown -= dt;
-    recoilTime -= dt;
-    if (recoilTime < 0.0f) recoilTime = 0.0f;
-    flashTime -= dt;
-    if (flashTime < 0.0f) flashTime = 0.0f;
-
-    screenCapture.update(dt);
+    std::unordered_set<ID3D12Resource*> resources;
+    auto collect = [&](const Mesh& m) {
+        if (m.vertexBuffer) resources.insert(m.vertexBuffer);
+        if (m.indexBuffer) resources.insert(m.indexBuffer);
+        if (m.texture) resources.insert(m.texture);
+    };
+    for (const auto& m : meshes) collect(m);
+    for (const auto& kind : treeKinds) for (const auto& m : kind) collect(m);
+    for (const auto& m : enemyParts) collect(m);
+    for (const auto& m : weaponParts) collect(m);
+    for (const auto& m : hudMeshes) collect(m);
+    collect(grassMesh); collect(flashMesh); collect(hudText); collect(hudPanels);
+    for (const auto& parts : enemyVertexBuffers) for (auto* buffer : parts) if (buffer) resources.insert(buffer);
+    for (auto* texture : enemyTextures) if (texture) resources.insert(texture);
+    for (auto* resource : resources) resource->Release();
 }
 
 void Game::render() {
@@ -269,9 +132,16 @@ void Game::render() {
                       XMMatrixTranslation(0.0f, 0.02f * kick, -0.12f * kick);
     XMMATRIX reload = XMMatrixRotationX(0.15f * dip) *
                       XMMatrixTranslation(0.0f, -0.12f * dip, 0.0f);
-    renderer.updateWeaponConstantBuffer(recoil * reload, proj);
-    renderer.drawIndexedWeapon(weaponMesh.vertexBuffer, weaponMesh.indexBuffer,
-                               weaponMesh.indexCount, weaponMesh.vertexCount, weaponMesh.textureSRV);
+    float dipTakedown = sinf((takedownTime / 0.65f) * XM_PI) * 0.25f;
+    // Align the tops of the sights with the aim ray, keeping the receiver below it.
+    XMMATRIX aim = XMMatrixTranslation(-weaponOffset.x * aimBlend,
+        -(weaponOffset.y + weaponSightHeight * weaponScale) * aimBlend - dipTakedown,
+        0.04f * aimBlend);
+    renderer.updateWeaponConstantBuffer(recoil * reload * aim, proj);
+    for (const Mesh& part : weaponParts) {
+        renderer.drawIndexedWeapon(part.vertexBuffer, part.indexBuffer,
+                                   part.indexCount, part.vertexCount, part.textureSRV);
+    }
     if (flashTime > 0.0f) {
         renderer.drawIndexedWeapon(flashMesh.vertexBuffer, flashMesh.indexBuffer,
                                    flashMesh.indexCount, flashMesh.vertexCount, flashMesh.textureSRV);

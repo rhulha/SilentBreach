@@ -3,7 +3,7 @@
 
 // A procedurally generated heightmap covering a square patch of world centered
 // on the origin. Heights are baked into a (cells+1)^2 grid and can be sampled
-// per-vertex or bilinearly at arbitrary world coordinates.
+// per-vertex or on the rendered triangles at arbitrary world coordinates.
 class Heightmap {
 public:
     Heightmap(int cells, float worldSize, float amplitude);
@@ -13,6 +13,8 @@ public:
 
     float at(int ix, int iz) const;
     float heightAt(float worldX, float worldZ) const;
+    void flattenArea(float centerX, float centerZ, float halfWidth, float halfDepth,
+                     float blendWidth = 6.0f);
 
 private:
     static float valueNoise(float x, float z);

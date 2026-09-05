@@ -1,76 +1,94 @@
 # Silent Breach
 
-A first-person shooter built with C++20 and DirectX 12 on Windows 11. No engine and no third-party libraries — only the Windows SDK.
+A single-player forest stealth FPS in C++20 and DirectX 12 for Windows. The first encounter is **Operation Green Veil**: eliminate six guards and shut down a hidden production lab.
 
-## Features
+## Play the encounter
 
-- **DirectX 12 renderer** with explicit resource management (descriptor heaps, command lists, fences), a single unlit pipeline that samples one texture per draw.
-- **Procedural world**: a value-noise **heightmap** terrain with a tiling grass texture, and dozens of **trees** scattered across it with simple push-out collision.
-- **Sky**: a large skybox with a gradient sky, drifting clouds, and a single glowing sun.
-- **First-person weapon**: a view-space silenced pistol with muzzle flash, recoil, and a reload animation.
-- **Shooting & ammo**: left-click to fire (rate-limited), a 12-round magazine with 48 in reserve, and `R` to reload (auto-reloads on empty). Fires a **silenced-pistol sound** via XAudio2.
-- **HUD**: centered crosshair plus health (bottom-left) and ammo (bottom-right), drawn with a procedurally generated bitmap font.
-- **Enemy models**: loads a `.glb` (binary glTF) character with a small first-party parser and places instances on the terrain.
-- **Player stays grounded** on the heightmap, and **raw mouse input** with cursor capture for precise aiming.
+Follow the compass toward the lab. Approach through the front gate or the western opening, use crates and walls for cover, and watch guard patrols. Hold Ctrl to move quietly; approach a guard from behind and press F when the takedown prompt appears. Hold the right mouse button to aim the suppressed pistol. A headshot kills in one hit; body hits take three.
 
-## Building
+Inside the lab, approach the marked POWER console and hold E for three seconds. Releasing E, leaving the console, or taking damage interrupts the shutdown. Both production shutdown and eliminating every guard are required to win; they can be completed in either order. Press Enter after success or death to retry.
 
-### Requirements
-- Visual Studio 2022 with the C++ workload
-- Windows SDK (included with VS2022)
+## Implemented
 
-### Visual Studio IDE
-1. Open `DirectXFPS.sln`
-2. Build → Build Solution (Ctrl+Shift+B)
-3. Run (F5)
+- Procedural 240 x 240 m forest, imported trees, nearby grass, directional lighting and fog.
+- One authored compound with two entrances, solid cover, an enclosed lab, equipment and signs.
+- Six guards with independent animation, patrols, accumulating visual detection, hearing, investigation, last-known-position searches, body discovery and nearby warnings.
+- Shared collision for movement, bullets and sight, with terrain obstruction and grid navigation around obstacles.
+- Crouching, aimed semi-automatic pistol fire, head/body hit zones, ammunition/reload, and rear silent takedowns.
+- Enemy attacks with an aim delay, player damage/death, objective completion, pause and reset without rebuilding assets.
+- Objective checklist, lab compass, awareness meter, contextual prompts, hit/damage feedback and session overlays.
+- Recorded suppressed pistol sound plus simple synthesized footsteps, guard shots and interaction cues.
 
-### Command line
+Foliage is visual; crouching reduces detection and noise, while solid geometry blocks sight. The encounter uses primitive buildings/equipment and simple death/takedown effects. Cast shadows, detailed weapon/attack animations, ambient soundscapes, additional missions and saved campaign progress remain future work.
+
+## Player weapon asset
+
+The player carries an original **Sable 12** suppressed pistol modeled in Blender, with a beveled slide, serrations, hollow trigger guard, stippled grip inserts, metal controls, raised sights and a cylindrical suppressor. The game loads `models/suppressed_pistol.glb`; eight material batches supply color and surface normals to the existing renderer. Recoil, reload, muzzle flash and aimed sights use the imported model.
+
+- Editable Blender source: `models/suppressed_pistol.blend`.
+- Studio preview: `models/previews/suppressed_pistol.png`.
+- Reproducible modeling/export script: `tools/create_pistol.py`.
+- Artist axes: Blender X right, Y muzzle-forward, Z up. Placement and sight/muzzle anchors are in `Game.h`.
+
+To regenerate the model and preview from PowerShell:
+
+```powershell
+& 'C:\Action\Steam\steamapps\common\Blender\blender.exe' --background --factory-startup --python tools\create_pistol.py
 ```
-build.bat            # Debug build (prompts to run afterwards)
-build-release.bat    # Release build
-clean.bat            # Remove bin/ and obj/
-```
-The batch files set up the Visual Studio environment automatically. To build non-interactively, call `msbuild DirectXFPS.vcxproj /p:Configuration=Debug /p:Platform=x64` from a Developer command prompt. The executable is written to `bin\Debug\DirectXFPS.exe`.
+
+The `.blend` keeps individual parts and bevel modifiers editable. The GLB contains only the weapon, with modifiers applied and parts joined by material. Its geometry is a visual game prop.
 
 ## Controls
 
-- **W / A / S / D** — Move
-- **Mouse** — Look (raw input, no acceleration; cursor is captured while the window is focused)
-- **Left click** — Fire
-- **R** — Reload
-- **F11** — Toggle fullscreen
-- **Escape** — Exit
+| Input | Action |
+| --- | --- |
+| W / A / S / D | Move |
+| Mouse | Look |
+| Hold Ctrl | Crouch / quiet movement |
+| Hold right mouse | Aim |
+| Left mouse click | Fire one round |
+| R | Reload |
+| F | Silent takedown when prompted |
+| Hold E | Disable production when prompted |
+| Space | Jump |
+| P | Pause / resume |
+| Enter | Restart from pause, death or completion |
+| F11 | Toggle fullscreen |
+| F12 | Save a screenshot |
+| Escape | Exit |
 
-## Project layout
+Simulation stops when the window is unfocused. Pausing or finishing releases mouse capture.
 
+## Build
+
+Requires Visual Studio 2022 with C++ tools and the Windows SDK. Open `DirectXFPS.sln`, select Debug or Release / x64, and build. Existing `build.bat` and `build-release.bat` scripts prompt interactively.
+
+From a Visual Studio Developer Command Prompt:
+
+```bat
+msbuild DirectXFPS.vcxproj /p:Configuration=Debug /p:Platform=x64 /m
+bin\Debug\DirectXFPS.exe
 ```
-src/
-  main.cpp          - Entry point, Win32 window + Window methods, game loop
-  Window.h          - Win32 window declaration
-  Renderer.h/.cpp   - DirectX 12 core: device, swapchain, PSO, draw calls
-  Game.h/.cpp       - Scene construction, update/render, gameplay (shooting/reload)
-  Camera.h/.cpp     - FPS camera and matrix math
-  Input.h/.cpp      - Raw mouse input + async keyboard
-  Heightmap.h/.cpp  - Value-noise terrain heights + bilinear sampling
-  TextureGen.h/.cpp - Procedural textures (grass, bark, leaves, sky, gunmetal, font, ...)
-  ModelLoader.h/.cpp- First-party GLB/glTF geometry loader (no external deps)
-  Audio.h/.cpp      - XAudio2 WAV playback with a source-voice pool
-  ScreenCapture.h/.cpp - Periodic framebuffer capture to BMP
 
-shaders/
-  VS.hlsl / PS.hlsl - Reference shaders (the renderer also compiles HLSL inline)
+Assets are copied beside the executable by the build. No external engine or package installation is needed; the model loader vendors cgltf and stb_image.
 
-sounds/   - silenced pistol WAV (played on fire)
-models/   - military_mercenary_bandit.glb (enemy model)
-```
+## Verification
 
-## Technical details
+Run `call .\test.bat` from a Visual Studio Developer Command Prompt in this folder (or `call .\test.bat Release` for Release). It builds the standalone collision/navigation checks, builds the game, and launches the actual encounter with `--self-test` in a hidden window. The integration checks cover guard perception/search/combat, real camp routes, headshots, blocked shots and takedowns, shutdown interruption, victory conditions, death and reset. Close the matching game executable before rebuilding it.
 
-- **C++20**, no external dependencies — only the Windows SDK.
-- **Inline HLSL** compiled at runtime via `D3DCompile`; a single shared root signature and pipeline state.
-- **2 back buffers** with vsync; each frame is submitted and fully synchronized against a fence.
-- **Three coordinate spaces** share the pipeline via three constant buffers: world geometry, the view-space weapon, and the clip-space HUD.
-- **Faked lighting**: vertices carry only position + UV, so the weapon and enemy models bake a per-vertex shade into their UV and sample a gradient texture.
-- **Procedural, dependency-free assets**: textures are generated on the CPU; the GLB loader and WAV parser are written from scratch.
+The DX12 checks require a working graphics device and the game assets. Results are written to `bin/Debug/DirectXFPS_checks.log`; named review frames are saved in `bin/Debug/screenshots/encounter-*.bmp`. Normal play only captures a frame on F12.
 
-See [CLAUDE.md](CLAUDE.md) for a deeper explanation of the rendering architecture and conventions.
+## Source layout
+
+- `Game.cpp`: scene initialization, rendering and resource cleanup.
+- `GamePlayer.cpp`: movement, weapon, takedown, interaction and mission flow.
+- `GameAI.cpp`: guard state transitions, hearing, combat and patrol reset.
+- `GameWorld.cpp`: lab and cover geometry.
+- `WorldCollision.cpp`: CPU collision, terrain ray tests and navigation.
+- `GameEnemies.cpp`: model loading and independent CPU skinning.
+- `GameHud.cpp`: mission HUD and overlays.
+- `GameChecks.cpp`, `tests/WorldCollisionTests.cpp`: integration and CPU checks.
+- `GameScene.cpp`, `Heightmap.cpp`, `TextureGen.cpp`: forest, weapon and procedural assets.
+- `Renderer.cpp`: DX12 resources and inline shaders used at runtime.
+
+The renderer remains intentionally small: one textured forward pipeline, alpha-tested foliage, CPU skinning and synchronous frames. Multiple large areas will need profiling and further asset/rendering work.

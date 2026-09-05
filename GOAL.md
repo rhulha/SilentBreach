@@ -2,7 +2,7 @@ The goal of this project is to create a single player first person shooter in th
 
 So the player runs around in a forrest.
 
-In some areas bad guys are protecting something, like a jungle lab, hidden in the forrest.
+In some areas bad guys are protecting something, like a jungle lab for drugs, hidden in the forrest.
 
 The players job is to take out the bad guys and shut down the drug creation place.
 

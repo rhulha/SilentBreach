@@ -24,7 +24,8 @@ bool ScreenCapture::takePendingCapture(std::string& filename) {
     }
 
     capturePending = false;
-    filename = buildFilename();
+    filename = requestedFilename.empty() ? buildFilename() : requestedFilename;
+    requestedFilename.clear();
     return true;
 }
 

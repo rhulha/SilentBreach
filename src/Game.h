@@ -7,8 +7,10 @@
 #include "TextureGen.h"
 #include "Audio.h"
 #include "ModelLoader.h"
+#include "WorldCollision.h"
 #include <directxmath.h>
 #include <vector>
+#include <string>
 
 using namespace DirectX;
 
@@ -25,6 +27,9 @@ struct Tree {
     float x, z;
 };
 
+enum class GuardState { Patrol, Investigate, Combat, Search };
+enum class MissionState { Playing, Won, Dead };
+
 struct Enemy {
     float x, z;    // world position on the terrain
     float yaw;     // facing (radians); model forward is +Z at yaw 0
@@ -32,6 +37,13 @@ struct Enemy {
     float fallTime = 0.0f; // advances once dead, drives the fall-over animation
     int animIndex = -1;    // clip this enemy is playing (walk/idle)
     float animTime = 0.0f; // its own clock, so instances don't move in lockstep
+    GuardState state = GuardState::Patrol;
+    float suspicion = 0.0f, stateTime = 0.0f, attackCooldown = 0.0f;
+    float lostSightTime = 0.0f, repathTime = 0.0f, patrolWait = 0.0f;
+    WorldPoint lastKnown{};
+    std::vector<WorldPoint> patrol, path;
+    size_t waypoint = 0, pathIndex = 0;
+    uint32_t seenBodies = 0;
 };
 
 class Game {
@@ -41,6 +53,8 @@ public:
 
     void update(float dt, const Input& input);
     void render();
+    bool runEncounterChecks();
+    bool capturesMouse() const { return !paused && mission == MissionState::Playing; }
 
 private:
     void createTerrain();
@@ -48,6 +62,16 @@ private:
     void updateGrass();
     void createTrees();
     void createEnemies();
+    void createCamp();
+    void resetEncounter();
+    void resetEnemies();
+    void updateEnemies(float dt);
+    void emitNoise(WorldPoint position, float radius);
+    void killEnemy(size_t index);
+    void damagePlayer(int amount);
+    void firePistol();
+    void updateInteractions(float dt, bool interact, bool takedown);
+    void updateMission();
     void createSky();
     void createWeapon();
     void createHud();
@@ -62,6 +86,7 @@ private:
     ScreenCapture screenCapture;
     Audio audio;
     Heightmap heightmap;
+    WorldCollision world;
     std::vector<Mesh> meshes; // static world geometry (terrain, sky), identity model
 
     // Grass is not stored as a world mesh: only the clumps around the camera
@@ -75,6 +100,7 @@ private:
     std::vector<XMFLOAT4X4> treeInstances;    // per-tree model matrices
 
     std::vector<Mesh> enemyParts;          // shared index buffers/textures per model mesh
+    std::vector<ID3D12Resource*> enemyTextures;
     std::vector<std::vector<ID3D12Resource*>> enemyVertexBuffers; // [enemy][part] dynamic VBs, re-skinned per enemy
     std::vector<Enemy> enemies;            // per-enemy AI state
     SkinnedModel enemyModel;               // source geometry + skeleton + animations
@@ -87,10 +113,17 @@ private:
     const float enemyHitRadius = 0.45f;    // body capsule radius
     const float enemyFallDuration = 0.7f;
 
-    Mesh weaponMesh;
+    std::vector<Mesh> weaponParts; // imported Blender pistol, one draw per material
+    bool weaponModelLoaded = false;
+    const float weaponScale = 1.5f;
+    const XMFLOAT3 weaponOffset{0.24f, -0.19f, 0.42f};
+    const float weaponSightHeight = 0.052f;
+    const float weaponMuzzleForward = 0.370f;
+    const float weaponBoreHeight = 0.013f;
     Mesh flashMesh;
     std::vector<Mesh> hudMeshes;
     Mesh hudText;
+    Mesh hudPanels;
     float fireCooldown = 0.0f;
     float recoilTime = 0.0f;
     float flashTime = 0.0f;
@@ -99,6 +132,22 @@ private:
     int magAmmo = 12;
     int reserveAmmo = 48;
     float reloadTime = 0.0f;
+
+    MissionState mission = MissionState::Playing;
+    bool paused = false, crouched = false, aiming = false;
+    bool productionDisabled = false, canShutdown = false;
+    float detection = 0.0f, shutdownProgress = 0.0f;
+    float damageFlash = 0.0f, hitMarker = 0.0f, takedownTime = 0.0f;
+    float footstepTime = 0.0f, aimBlend = 0.0f;
+    float currentEyeHeight = 1.7f;
+    int kills = 0, headshots = 0, silentKills = 0;
+    int takedownTarget = -1;
+    WorldPoint shutdownPoint{8.0f, 0.0f, 51.0f};
+    std::string notification;
+    float notificationTime = 0.0f;
+    bool previousFire = false, previousReload = false, previousJump = false;
+    bool previousTakedown = false, previousPause = false, previousRestart = false;
+    bool previousCapture = false;
 
     float verticalVelocity = 0.0f;
     bool onGround = true;
@@ -112,7 +161,7 @@ private:
     const float flashDuration = 0.05f;
     const int magSize = 12;
     const float reloadDuration = 1.1f;
-    static const int kHudMaxQuads = 16;
+    static const int kHudMaxQuads = 2048;
 
     static const int kGrassMaxClumps = 7000; // vertex/index budget for one frame
     const float grassSpacing = 0.6f;   // jittered placement grid, ~2.8 clumps/m²
