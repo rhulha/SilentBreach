@@ -43,7 +43,11 @@ void Game::update(float dt, const Input& input) {
     bool capture = input.isKeyPressed(VK_F12);
     if (capture && !previousCapture) screenCapture.requestCapture();
     previousCapture = capture;
-    if (paused || mission != MissionState::Playing || !input.isFocused()) return;
+    if (paused || !input.isFocused()) return;
+    if (mission != MissionState::Playing) {
+        updateEnemyDeaths(dt);
+        return;
+    }
 
     damageFlash = fmaxf(0, damageFlash-dt); hitMarker = fmaxf(0, hitMarker-dt);
     takedownTime = fmaxf(0, takedownTime-dt); notificationTime = fmaxf(0, notificationTime-dt);

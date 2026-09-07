@@ -135,11 +135,10 @@ void Game::render() {
     updateEnemySkinning();
     for (size_t i = 0; i < enemyVertexBuffers.size(); i++) {
         const Enemy& en = enemies[i];
-        float gy = heightmap.heightAt(en.x, en.z);
+        float gy = heightmap.heightAt(en.x, en.z) + en.deathGroundOffset;
         XMMATRIX model = XMMatrixRotationY(en.yaw) * XMMatrixTranslation(en.x, gy, en.z);
-        if (en.health <= 0) {
-            // Dead: tip backward around the feet, easing in, then stay down
-            // (stopped just shy of flat to avoid z-fighting with the terrain).
+        if (en.health <= 0 && enemyDeathAnim < 0) {
+            // Fallback for installations that only have the original soldier.
             float p = fminf(en.fallTime / enemyFallDuration, 1.0f);
             model = XMMatrixRotationX(-(XM_PIDIV2 - 0.06f) * p * p) * model;
         }

@@ -57,6 +57,121 @@ bool Game::runEncounterChecks() {
         log << "Cannot run encounter checks without the soldier asset.\n";
         return false;
     }
+    check(enemyDeathAnim >= 0 && enemyFallDuration > 1.0f && enemyFallDuration < 3.0f &&
+          enemyWalkAnim >= 0 && enemyIdleAnim >= 0 && enemyModel.findAnimation("Run") >= 0 &&
+          enemyModel.findAnimation("TPose") >= 0,
+          "Blender soldier retains locomotion clips and adds a complete Death clip");
+    if (enemyDeathAnim >= 0) {
+        auto samePose = [](const std::vector<GltfMat>& a, const std::vector<GltfMat>& b) {
+            if (a.size() != b.size()) return false;
+            for (size_t i = 0; i < a.size(); ++i)
+                for (int j = 0; j < 16; ++j)
+                    if (std::fabs(a[i][j] - b[i][j]) > 0.0001f) return false;
+            return true;
+        };
+        std::vector<GltfMat> firstPose, finalPose, laterPose;
+        poseAnimation(enemyModel, enemyDeathAnim, 0, firstPose, false);
+        poseAnimation(enemyModel, enemyDeathAnim, enemyFallDuration, finalPose, false);
+        poseAnimation(enemyModel, enemyDeathAnim, enemyFallDuration + 10, laterPose, false);
+        check(samePose(finalPose, laterPose) && !samePose(firstPose, finalPose),
+              "one-shot animation clamps at the final pose instead of looping upright");
+        poseAnimation(enemyModel, enemyDeathAnim, -1, laterPose, false);
+        check(samePose(firstPose, laterPose), "negative one-shot time clamps to its first frame");
+        poseAnimation(enemyModel, enemyIdleAnim, 0.1f, firstPose);
+        poseAnimation(enemyModel, enemyIdleAnim, enemyModel.animations[enemyIdleAnim].duration + 0.1f, laterPose);
+        check(samePose(firstPose, laterPose), "idle animations still loop after adding one-shot playback");
+
+        isolate();
+        enemies[0].animIndex = enemyWalkAnim; enemies[0].animTime = 0.37f;
+        poseEnemy(enemies[0], firstPose);
+        killEnemy(0);
+        poseEnemy(enemies[0], laterPose);
+        check(samePose(firstPose, laterPose) && enemies[0].animIndex == enemyDeathAnim,
+              "death starts at the current walking pose without an idle-pose snap");
+        updateEnemyDeaths(0.4f);
+        enemies[1] = Enemy{}; enemies[1].x = 3; enemies[1].z = 35;
+        enemies[1].animIndex = enemyIdleAnim;
+        killEnemy(1);
+        updateEnemyDeaths(0.1f);
+        check(std::fabs(enemies[0].fallTime - 0.5f) < 0.001f &&
+              std::fabs(enemies[1].fallTime - 0.1f) < 0.001f,
+              "multiple guards play independent death animations");
+        killEnemy(0);
+        check(kills == 2 && std::fabs(enemies[0].fallTime - 0.5f) < 0.001f,
+              "repeated damage cannot restart death or count another kill");
+        mission = MissionState::Won;
+        updateEnemies(10.0f);
+        check(enemies[0].fallTime == enemyFallDuration && enemies[1].fallTime == enemyFallDuration &&
+              !enemies[0].deathPoseUploaded,
+              "death animation finishes after mission completion even without intervening renders");
+        updateEnemySkinning();
+        check(enemies[0].deathPoseUploaded && enemies[1].deathPoseUploaded,
+              "a skipped fall still uploads the final corpse pose");
+
+        float corpseTop = -1e9f, minClearance = 1e9f;
+        bool finalBufferMatches = true;
+        std::vector<GltfMat> joints;
+        std::vector<XMFLOAT3> positions, normals;
+        const Enemy& corpse = enemies[0];
+        float ground = heightmap.heightAt(corpse.x, corpse.z);
+        for (size_t mi = 0; mi < enemyModel.meshes.size(); ++mi) {
+            const SkinnedMesh& mesh = enemyModel.meshes[mi];
+            buildJointMatrices(enemyModel, mesh.skin, finalPose, joints);
+            skinMesh(mesh, joints, positions, normals);
+            Vertex* uploaded = nullptr;
+            D3D12_RANGE range{0, mesh.vertices.size() * sizeof(Vertex)};
+            if (FAILED(enemyVertexBuffers[0][mi]->Map(0, &range, reinterpret_cast<void**>(&uploaded)))) {
+                finalBufferMatches = false;
+                continue;
+            }
+            for (size_t i = 0; i < positions.size(); ++i) {
+                const XMFLOAT3& p = uploaded[i].position;
+                finalBufferMatches &= std::fabs(p.x - (positions[i].x - enemyCx) * enemyScale) < 0.0001f &&
+                                      std::fabs(p.y - (positions[i].y - enemyMinY) * enemyScale) < 0.0001f &&
+                                      std::fabs(p.z - (-positions[i].z - enemyCz) * enemyScale) < 0.0001f;
+                corpseTop = fmaxf(corpseTop, p.y);
+                minClearance = fminf(minClearance, p.y + ground + corpse.deathGroundOffset -
+                    heightmap.heightAt(corpse.x + p.x, corpse.z + p.z));
+            }
+            D3D12_RANGE written{0, 0};
+            enemyVertexBuffers[0][mi]->Unmap(0, &written);
+        }
+        check(finalBufferMatches && corpseTop < 0.8f && corpseTop > 0.1f,
+              "rendered vertices hold a low skeletal corpse pose without a whole-body tip matrix");
+        check(minClearance >= -0.001f && minClearance < 0.03f,
+              "the complete corpse rests on terrain without sinking or hovering");
+        log << "Corpse height=" << corpseTop << " minimum terrain clearance=" << minClearance << '\n';
+
+        // Turn the corpse across a hillside, checking the yaw-transformed
+        // footprint against the actual terrain rather than a flat proxy.
+        Enemy& hillside = enemies[0];
+        hillside.x = 47; hillside.z = 22; hillside.yaw = 1.2f;
+        hillside.deathPoseUploaded = false;
+        updateEnemySkinning();
+        float slopeClearance = 1e9f;
+        float lowestTerrain = 1e9f, highestTerrain = -1e9f;
+        ground = heightmap.heightAt(hillside.x, hillside.z);
+        for (const SkinnedMesh& mesh : enemyModel.meshes) {
+            buildJointMatrices(enemyModel, mesh.skin, finalPose, joints);
+            skinMesh(mesh, joints, positions, normals);
+            for (const XMFLOAT3& p : positions) {
+                float x = (p.x - enemyCx) * enemyScale, z = (-p.z - enemyCz) * enemyScale;
+                float terrain = heightmap.heightAt(hillside.x + x*cosf(hillside.yaw) + z*sinf(hillside.yaw),
+                                                  hillside.z - x*sinf(hillside.yaw) + z*cosf(hillside.yaw));
+                lowestTerrain = fminf(lowestTerrain, terrain); highestTerrain = fmaxf(highestTerrain, terrain);
+                slopeClearance = fminf(slopeClearance, (p.y - enemyMinY) * enemyScale + ground +
+                                       hillside.deathGroundOffset - terrain);
+            }
+        }
+        check(highestTerrain - lowestTerrain > 0.05f && slopeClearance >= -0.001f && slopeClearance < 0.03f,
+              "a rotated corpse is supported on sloping terrain");
+        log << "Hillside height difference=" << highestTerrain-lowestTerrain << " clearance=" << slopeClearance << '\n';
+        resetEncounter();
+        check(std::all_of(enemies.begin(), enemies.end(), [](const Enemy& e) {
+                  return e.fallTime == 0 && !e.deathPoseUploaded && e.deathSourcePose.empty() && e.deathGroundOffset == 0;
+              }), "retry clears corpse poses, clocks and terrain offsets");
+    }
+    resetEncounter();
     const std::vector<Enemy> initial = enemies;
     const WorldPoint spawn{0, heightmap.heightAt(0, 0), 0};
     check(!world.findPath(spawn, shutdownPoint).empty(), "camp navigation connects the player approach to the shutdown console");
@@ -264,6 +379,23 @@ bool Game::runEncounterChecks() {
     capture("screenshots/encounter-success.bmp");
     mission=MissionState::Dead; health=0;
     capture("screenshots/encounter-death.bmp");
+
+    isolate();
+    notificationTime=0;
+    playerAt(3.2f,38.5f,2.0f);
+    aimAt({0,heightmap.heightAt(0,35)+0.85f,35});
+    camera.setFov(0.85f);
+    capture("screenshots/guard-death-standing.bmp");
+    killEnemy(0);
+    updateEnemyDeaths(0.375f);
+    capture("screenshots/guard-death-hit.bmp");
+    updateEnemyDeaths(0.292f);
+    capture("screenshots/guard-death-collapse.bmp");
+    updateEnemyDeaths(0.375f);
+    capture("screenshots/guard-death-impact.bmp");
+    updateEnemyDeaths(2.0f);
+    capture("screenshots/guard-death-settled.bmp");
+    world = originalWorld;
     resetEncounter();
     log << "RESULT: " << passed << " passed, " << failed << " failed.\n";
     return failed == 0;

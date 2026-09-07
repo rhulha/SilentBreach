@@ -27,8 +27,11 @@ struct Enemy {
     float x, z;    // world position on the terrain
     float yaw;     // facing (radians); model forward is +Z at yaw 0
     int health = 100;
-    float fallTime = 0.0f; // advances once dead, drives the fall-over animation
-    int animIndex = -1;    // clip this enemy is playing (walk/idle)
+    float fallTime = 0.0f; // non-looping death clock
+    std::vector<GltfLocalPose> deathSourcePose; // pose at the moment of death
+    bool deathPoseUploaded = false;
+    float deathGroundOffset = 0.0f;
+    int animIndex = -1;    // clip this enemy is playing (walk/idle/death)
     float animTime = 0.0f; // its own clock, so instances don't move in lockstep
     GuardState state = GuardState::Patrol;
     float suspicion = 0.0f, stateTime = 0.0f, attackCooldown = 0.0f;
@@ -59,6 +62,8 @@ private:
     void resetEncounter();
     void resetEnemies();
     void updateEnemies(float dt);
+    void updateEnemyDeaths(float dt);
+    void poseEnemy(const Enemy& enemy, std::vector<GltfMat>& globals) const;
     void emitNoise(WorldPoint position, float radius);
     void killEnemy(size_t index);
     void damagePlayer(int amount);
@@ -98,12 +103,14 @@ private:
     SkinnedModel enemyModel;               // source geometry + skeleton + animations
     int enemyWalkAnim = -1;
     int enemyIdleAnim = -1;
+    int enemyDeathAnim = -1;
     float enemyScale = 1.0f, enemyCx = 0.0f, enemyCz = 0.0f, enemyMinY = 0.0f;
     const float enemySpeed = 3.0f;
     const float enemyStopDistance = 2.5f;
     const int shotDamage = 34;             // 3 body shots with the pistol
     const float enemyHitRadius = 0.45f;    // body capsule radius
-    const float enemyFallDuration = 0.7f;
+    float enemyFallDuration = 0.7f; // replaced by the authored Death clip duration
+    const float enemyDeathBlendDuration = 0.18f;
 
     std::vector<Mesh> weaponParts; // imported Blender pistol, one draw per material
     bool weaponModelLoaded = false;

@@ -8,19 +8,26 @@
 #include <algorithm>
 
 void Game::createEnemies() {
-    if (!loadSkinnedGlb("models\\soldier.glb", enemyModel)) {
-        GameLogToFile("createEnemies: failed to load skinned model");
-        return;
+    if (!loadSkinnedGlb("models\\soldier_animated.glb", enemyModel)) {
+        enemyModel = SkinnedModel{};
+        if (!loadSkinnedGlb("models\\soldier.glb", enemyModel)) {
+            GameLogToFile("createEnemies: failed to load skinned model");
+            return;
+        }
     }
     enemyWalkAnim = enemyModel.findAnimation("Walk");
     enemyIdleAnim = enemyModel.findAnimation("Idle");
+    enemyDeathAnim = enemyModel.findAnimation("Death");
+    if (enemyDeathAnim >= 0) enemyFallDuration = enemyModel.animations[enemyDeathAnim].duration;
+    GameLogToFile(enemyDeathAnim >= 0 ? "createEnemies: Blender Death animation loaded" :
+                                      "createEnemies: Death clip missing, using fallback");
 
-    // Bounding box of the *skinned* bind pose (so the fit matches what's drawn
-    // each frame regardless of the skeleton's root transform). glTF is
+    // Use the upright TPose clip: re-exported armatures can have a rotated
+    // bind pose, which must not change the soldier's gameplay height. glTF is
     // right-handed, so Z is flipped into our left-handed world.
     std::vector<GltfMat> globals, jointMats;
     std::vector<XMFLOAT3> pos, nrm;
-    poseAnimation(enemyModel, -1, 0.0f, globals);
+    poseAnimation(enemyModel, enemyModel.findAnimation("TPose"), 0.0f, globals);
     float minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f, minZ = 1e9f, maxZ = -1e9f;
     for (const SkinnedMesh& m : enemyModel.meshes) {
         buildJointMatrices(enemyModel, m.skin, globals, jointMats);
@@ -87,10 +94,28 @@ void Game::createEnemies() {
     GameLogToFile("createEnemies: placed enemies");
 }
 
-// Poses each living enemy's skeleton for its own clip and clock and blends
-// the vertices on the CPU into that enemy's dynamic vertex buffers. Dead
-// enemies are skipped, so they stay frozen in their last pose while the
-// fall-over matrix tips them to the ground.
+void Game::updateEnemyDeaths(float dt) {
+    for (Enemy& enemy : enemies) {
+        if (enemy.health > 0) continue;
+        enemy.fallTime = fminf(enemyFallDuration, enemy.fallTime + fmaxf(0.0f, dt));
+        if (enemyDeathAnim >= 0) enemy.animTime = enemy.fallTime;
+    }
+}
+
+void Game::poseEnemy(const Enemy& enemy, std::vector<GltfMat>& globals) const {
+    if (enemy.health > 0 || enemyDeathAnim < 0) {
+        poseAnimation(enemyModel, enemy.animIndex, enemy.animTime, globals);
+        return;
+    }
+    std::vector<GltfLocalPose> pose;
+    sampleAnimation(enemyModel, enemyDeathAnim, enemy.fallTime, pose, false);
+    float blend = fminf(1.0f, enemy.fallTime / enemyDeathBlendDuration);
+    blendAnimationPose(enemy.deathSourcePose, pose, blend * blend * (3.0f - 2.0f * blend));
+    buildPoseGlobals(enemyModel, pose, globals);
+}
+
+// Each guard owns its pose buffer. Upload the final corpse pose at least once,
+// even if rendering skipped the entire fall, then leave that buffer untouched.
 void Game::updateEnemySkinning() {
     if (enemyVertexBuffers.empty()) return;
 
@@ -98,12 +123,12 @@ void Game::updateEnemySkinning() {
     std::vector<XMFLOAT3> pos, nrm;
     std::vector<Vertex> verts;
     for (size_t e = 0; e < enemies.size(); e++) {
-        const Enemy& en = enemies[e];
-        // The dead switch to the idle clip with a frozen clock; keep skinning
-        // them until the fall finishes so that pose lands in their buffers,
-        // then stop touching them entirely.
-        if (en.health <= 0 && en.fallTime > enemyFallDuration) continue;
-        poseAnimation(enemyModel, en.animIndex, en.animTime, globals);
+        Enemy& en = enemies[e];
+        if (en.health <= 0 && en.deathPoseUploaded) continue;
+        poseEnemy(en, globals);
+        en.deathGroundOffset = 0.0f;
+        float ground = heightmap.heightAt(en.x, en.z);
+        float cy = cosf(en.yaw), sy = sinf(en.yaw);
 
         for (size_t mi = 0; mi < enemyModel.meshes.size(); mi++) {
             const SkinnedMesh& sm = enemyModel.meshes[mi];
@@ -119,8 +144,20 @@ void Game::updateEnemySkinning() {
                 float lz = (-pos[i].z - enemyCz) * enemyScale;
                 verts[i] = {XMFLOAT3(lx, ly, lz), sm.vertices[i].uv,
                             XMFLOAT3(nrm[i].x, nrm[i].y, -nrm[i].z)};
+                if (en.health <= 0 && enemyDeathAnim >= 0) {
+                    // Support the animated body on uneven terrain. The offset
+                    // is applied once by its world matrix, across every part.
+                    float wx = en.x + lx * cy + lz * sy;
+                    float wz = en.z - lx * sy + lz * cy;
+                    en.deathGroundOffset = fmaxf(en.deathGroundOffset,
+                        heightmap.heightAt(wx, wz) - ground - ly);
+                }
             }
             renderer.updateDynamicBuffer(enemyVertexBuffers[e][mi], verts.data(), verts.size() * sizeof(Vertex));
+        }
+        if (en.health <= 0 && en.fallTime >= enemyFallDuration) {
+            en.deathPoseUploaded = true;
+            en.deathSourcePose.clear();
         }
     }
 }

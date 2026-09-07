@@ -285,22 +285,19 @@ bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
     return !out.meshes.empty();
 }
 
-void poseAnimation(const SkinnedModel& model, int animIndex, float time,
-                   std::vector<GltfMat>& outGlobals) {
+void sampleAnimation(const SkinnedModel& model, int animIndex, float time,
+                     std::vector<GltfLocalPose>& outPose, bool loop) {
     size_t n = model.nodes.size();
-    std::vector<XMFLOAT3> T(n), S(n);
-    std::vector<XMFLOAT4> R(n);
+    outPose.resize(n);
     for (size_t i = 0; i < n; i++) {
-        T[i] = model.nodes[i].translation;
-        R[i] = model.nodes[i].rotation;
-        S[i] = model.nodes[i].scale;
+        outPose[i] = {model.nodes[i].translation, model.nodes[i].rotation, model.nodes[i].scale};
     }
 
     if (animIndex >= 0 && animIndex < (int)model.animations.size()) {
         const GltfAnimation& anim = model.animations[animIndex];
         float dur = anim.duration > 0.0f ? anim.duration : 1.0f;
-        float t = fmodf(time, dur);
-        if (t < 0.0f) t += dur;
+        float t = loop ? fmodf(time, dur) : fmaxf(0.0f, fminf(time, anim.duration));
+        if (loop && t < 0.0f) t += dur;
         for (const AnimChannel& ch : anim.channels) {
             const AnimSampler& s = anim.samplers[ch.sampler];
             if (s.input.empty() || ch.node < 0 || ch.node >= (int)n) continue;
@@ -319,18 +316,39 @@ void poseAnimation(const SkinnedModel& model, int animIndex, float time,
             if (ch.path == 1) { // rotation (quaternion)
                 const float* a = &s.output[(size_t)i0 * 4];
                 const float* b = &s.output[(size_t)i1 * 4];
-                R[ch.node] = quatSlerp({a[0], a[1], a[2], a[3]}, {b[0], b[1], b[2], b[3]}, f);
+                outPose[ch.node].rotation = quatSlerp({a[0], a[1], a[2], a[3]}, {b[0], b[1], b[2], b[3]}, f);
             } else {
                 const float* a = &s.output[(size_t)i0 * 3];
                 const float* b = &s.output[(size_t)i1 * 3];
                 XMFLOAT3 v = {a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])};
-                if (ch.path == 2) S[ch.node] = v; else T[ch.node] = v;
+                if (ch.path == 2) outPose[ch.node].scale = v; else outPose[ch.node].translation = v;
             }
         }
     }
 
+}
+
+void blendAnimationPose(const std::vector<GltfLocalPose>& from,
+                        std::vector<GltfLocalPose>& to, float alpha) {
+    if (from.size() != to.size()) return;
+    alpha = fmaxf(0.0f, fminf(alpha, 1.0f));
+    if (alpha == 0.0f) { to = from; return; }
+    if (alpha == 1.0f) return;
+    auto lerp = [alpha](const XMFLOAT3& a, const XMFLOAT3& b) {
+        return XMFLOAT3{a.x + (b.x-a.x)*alpha, a.y + (b.y-a.y)*alpha, a.z + (b.z-a.z)*alpha};
+    };
+    for (size_t i = 0; i < to.size(); ++i) {
+        to[i].translation = lerp(from[i].translation, to[i].translation);
+        to[i].rotation = quatSlerp(from[i].rotation, to[i].rotation, alpha);
+        to[i].scale = lerp(from[i].scale, to[i].scale);
+    }
+}
+
+void buildPoseGlobals(const SkinnedModel& model, const std::vector<GltfLocalPose>& pose,
+                      std::vector<GltfMat>& outGlobals) {
+    size_t n = model.nodes.size();
     std::vector<Mat4> local(n);
-    for (size_t i = 0; i < n; i++) local[i] = trsMatrix(T[i], R[i], S[i]);
+    for (size_t i = 0; i < n; i++) local[i] = trsMatrix(pose[i].translation, pose[i].rotation, pose[i].scale);
 
     outGlobals.assign(n, identity());
     struct Item { int node; Mat4 parent; };
@@ -343,6 +361,13 @@ void poseAnimation(const SkinnedModel& model, int animIndex, float time,
         outGlobals[it.node] = g;
         for (int c : model.nodes[it.node].children) stack.push_back({c, g});
     }
+}
+
+void poseAnimation(const SkinnedModel& model, int animIndex, float time,
+                   std::vector<GltfMat>& outGlobals, bool loop) {
+    std::vector<GltfLocalPose> pose;
+    sampleAnimation(model, animIndex, time, pose, loop);
+    buildPoseGlobals(model, pose, outGlobals);
 }
 
 void buildJointMatrices(const SkinnedModel& model, int skinIndex,

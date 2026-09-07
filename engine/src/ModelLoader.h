@@ -81,10 +81,25 @@ struct SkinnedModel {
 
 bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out);
 
-// Pose every node's global transform for `animIndex` at `time` (seconds, looped
-// over the clip). Pass animIndex < 0 for the static bind pose.
+struct GltfLocalPose {
+    DirectX::XMFLOAT3 translation;
+    DirectX::XMFLOAT4 rotation;
+    DirectX::XMFLOAT3 scale;
+};
+
+// Sample local TRS so transitions can blend rotations without shearing bones.
+// loop=false clamps to the first/last keyframe; index < 0 gives the bind pose.
+void sampleAnimation(const SkinnedModel& model, int animIndex, float time,
+                     std::vector<GltfLocalPose>& outPose, bool loop = true);
+// Blend a same-skeleton snapshot into a sampled pose, in place (alpha 0..1).
+void blendAnimationPose(const std::vector<GltfLocalPose>& from,
+                        std::vector<GltfLocalPose>& to, float alpha);
+void buildPoseGlobals(const SkinnedModel& model, const std::vector<GltfLocalPose>& pose,
+                      std::vector<GltfMat>& outGlobals);
+
+// Pose every node's global transform. Loops by default for locomotion clips.
 void poseAnimation(const SkinnedModel& model, int animIndex, float time,
-                   std::vector<GltfMat>& outGlobals);
+                   std::vector<GltfMat>& outGlobals, bool loop = true);
 
 // Build the skinning matrices for one skin from posed node globals.
 void buildJointMatrices(const SkinnedModel& model, int skinIndex,

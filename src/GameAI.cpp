@@ -82,9 +82,12 @@ void Game::emitNoise(WorldPoint position, float radius) {
 void Game::killEnemy(size_t index) {
     if (index >= enemies.size() || enemies[index].health <= 0) return;
     Enemy& guard = enemies[index];
+    sampleAnimation(enemyModel, guard.animIndex, guard.animTime, guard.deathSourcePose);
     guard.health = 0;
     guard.fallTime = 0.0f;
-    guard.animIndex = enemyIdleAnim;
+    guard.deathPoseUploaded = false;
+    guard.deathGroundOffset = 0.0f;
+    guard.animIndex = enemyDeathAnim >= 0 ? enemyDeathAnim : enemyIdleAnim;
     guard.animTime = 0.0f;
     guard.suspicion = 0.0f;
     guard.path.clear();
@@ -107,6 +110,7 @@ void Game::damagePlayer(int amount) {
 }
 
 void Game::updateEnemies(float dt) {
+    updateEnemyDeaths(dt);
     detection = 0.0f;
     const XMVECTOR cameraPosition = camera.getPosition();
     const WorldPoint player{XMVectorGetX(cameraPosition), XMVectorGetY(cameraPosition), XMVectorGetZ(cameraPosition)};
@@ -130,10 +134,7 @@ void Game::updateEnemies(float dt) {
 
     for (size_t i = 0; i < enemies.size(); ++i) {
         Enemy& guard = enemies[i];
-        if (guard.health <= 0) {
-            guard.fallTime += dt;
-            continue;
-        }
+        if (guard.health <= 0) continue;
         if (mission != MissionState::Playing) {
             guard.animIndex = enemyIdleAnim;
             continue;
