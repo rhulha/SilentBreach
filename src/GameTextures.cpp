@@ -244,49 +244,29 @@ Texture generateLeaves(int size) {
     return tex;
 }
 
-Texture generateSky(int size, bool hasSun) {
-    Texture tex;
-    tex.width = tex.height = size;
-    tex.data.resize(size * size);
-
-    const float sunU = 0.5f, sunV = 0.30f;
-
-    for (int y = 0; y < size; y++) {
-        for (int x = 0; x < size; x++) {
-            float u = (float)x / size;
-            float v = (float)y / size;
-
-            // Vertical gradient: deep blue at the top (zenith) to pale near the horizon.
-            float t = std::clamp(v, 0.0f, 1.0f);
-            float r = lerp(58, 186, t);
-            float g = lerp(116, 214, t);
-            float b = lerp(206, 240, t);
-
-            // Soft clouds in a mid-sky band, leaving the zenith clear so the
-            // skybox faces meet seamlessly at the top.
-            float cloud = fbm(u * 4.0f, v * 4.0f + 3.1f);
-            float coverage = std::clamp((cloud - 0.55f) * 3.2f, 0.0f, 1.0f);
-            coverage *= std::clamp(1.0f - fabsf(v - 0.42f) / 0.32f, 0.0f, 1.0f);
-            // Fade clouds away from every face edge so the skybox faces stay
-            // clear blue where they meet, hiding the cube seams.
-            coverage *= std::clamp(std::min(u, 1.0f - u) / 0.18f, 0.0f, 1.0f);
-            r = lerp(r, 248, coverage);
-            g = lerp(g, 250, coverage);
-            b = lerp(b, 252, coverage);
-
-            // Sun: bright core with a warm glow (only on the sun-bearing face).
-            if (hasSun) {
-                float du = u - sunU, dv = v - sunV;
-                float d = sqrtf(du * du + dv * dv);
-                float core = std::clamp(1.0f - d / 0.05f, 0.0f, 1.0f);
-                float glow = std::clamp(1.0f - d / 0.28f, 0.0f, 1.0f);
-                glow *= glow;
-                r = lerp(r, 255, glow * 0.7f + core);
-                g = lerp(g, 246, glow * 0.7f + core);
-                b = lerp(b, 200, glow * 0.7f + core);
+// Periodic noise tiles continuously across the projected cloud layer.
+Texture generateCloudNoise(int size) {
+    Texture tex{{}, size, size};
+    tex.data.reserve(size * size);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            float sum = 0, weight = 1, total = 0;
+            for (int cells = 8; cells <= size; cells *= 2) {
+                float u = float(x * cells) / size, v = float(y * cells) / size;
+                int i = int(u), j = int(v);
+                int nextI = (i + 1) % cells, nextJ = (j + 1) % cells;
+                u -= i;
+                v -= j;
+                u *= u * (3 - 2*u);
+                v *= v * (3 - 2*v);
+                float a = lerp(hash2(i,j), hash2(nextI,j), u);
+                float b = lerp(hash2(i,nextJ), hash2(nextI,nextJ), u);
+                sum += weight * lerp(a,b,v);
+                total += weight;
+                weight *= 0.62f;
             }
-
-            tex.data[y * size + x] = rgba((int)r, (int)g, (int)b);
+            int value = int(255 * sum / total);
+            tex.data.push_back(rgba(value, value, value));
         }
     }
     return tex;

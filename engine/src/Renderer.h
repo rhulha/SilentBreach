@@ -98,6 +98,7 @@ public:
     void captureCurrentFrame(const std::string& filename);
 
     // Animated instances can supply a posed vertex stream while sharing the mesh's indices and material.
+    void drawSky(const Mesh& mesh, XMVECTOR eye);
     void drawIndexed(const Mesh& mesh, const XMMATRIX& model, ID3D12Resource* posedVertices = nullptr);
     // Slot 1 holds one row-major world matrix per instance.
     void beginInstances(ID3D12Resource* transforms);
@@ -150,12 +151,12 @@ private:
     ComPtr<ID3D12CommandAllocator> commandAllocator;
     ComPtr<ID3D12GraphicsCommandList> commandList;
     ComPtr<ID3D12RootSignature> rootSignature;
-    ComPtr<ID3D12PipelineState> pipelineState, instancePipeline, shadowInstancePipeline;
+    ComPtr<ID3D12PipelineState> pipelineState, skyPipeline, instancePipeline, shadowInstancePipeline;
     ComPtr<ID3DBlob> instanceVS, shadowInstanceVS;
     bool shadowPass = false;
     ComPtr<ID3D12Resource> viewBuffers[ViewCount];
 
-    ComPtr<ID3DBlob> vsBlob, psBlob;
+    ComPtr<ID3DBlob> vsBlob, psBlob, skyPS;
 
     ComPtr<ID3D12Fence> fence;
     uint64_t fenceValue = 0;

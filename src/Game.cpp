@@ -51,8 +51,9 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
 }
 
 void Game::advanceWind(float dt) {
-    // All temporal frequencies are multiples of 0.01 radians/second.
-    // Wrap on their common period to maintain precision during long sessions.
+    // Four tiles east and three north per full cycle, matching the wind.
+    cloudPhase = std::fmod(cloudPhase + dt / 2400.0, 1.0);
+    // Vegetation frequencies share a 100 * 2pi second period.
     windSeconds = std::fmod(windSeconds + dt, 100.0 * XM_2PI);
 }
 
@@ -183,7 +184,7 @@ void Game::render(bool allowVsync) {
     camera.setAspectRatio(static_cast<float>(renderer.getWidth()) / renderer.getHeight());
     renderer.beginFrame();
     XMMATRIX proj = camera.getProjectionMatrix();
-    // Match the sky sun at (0,240,600). The low angle compresses the 240 m
+    // The sky and shadows share this sun direction. The low angle compresses the 240 m
     // terrain along light-space Y. Leave room above it for the tree crowns.
     const XMVECTOR sun = XMVector3Normalize(XMVectorSet(0, 0.4f, 1, 0));
     const XMVECTOR center = XMVectorSet(0, 7, 0, 1);
@@ -216,9 +217,8 @@ void Game::render(bool allowVsync) {
     renderer.beginColorPass();
     renderer.clear(0.53f, 0.81f, 0.92f, 1.0f);
     drawStaticWorld(false);
-    const XMMATRIX identity = XMMatrixIdentity();
-    for (const Mesh& m : skyMeshes)
-        renderer.drawIndexed(m, identity);
+    skyMesh.material.surface.x = static_cast<float>(cloudPhase);
+    renderer.drawSky(skyMesh, camera.getPosition());
 
     // Grass: only the clumps in view around the camera exist, rebuilt into one
     // dynamic buffer each frame and drawn as a single world-space batch.

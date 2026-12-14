@@ -551,6 +551,8 @@ bool Game::runEncounterChecks(Window& window) {
     playerAt(0,17);
     aimAt({0,yardLevel+2.3f,26});
     capture("screenshots/compound-gate.bmp");
+    aimAt({12, yardLevel+17, 47});
+    capture("screenshots/clouds.bmp");
     playerAt(-24,46);
     aimAt({-14,yardLevel+1.6f,46});
     capture("screenshots/compound-west.bmp");
@@ -714,7 +716,17 @@ bool Game::runEncounterChecks(Window& window) {
     check(motion(0.42f, 0.27f) > 5, "palm fronds move in a gust");
     check(motion(0.20f, 0.30f) > 5, "canopy leaves move in a gust");
     check(motion(0.33f, 0.85f) > 5, "grass bends in a gust");
-    check(motion(0.69f, 0.32f) == 0, "wind leaves the sky fixed");
+    check(motion(0.69f, 0.32f) > 0, "clouds drift above the trail");
+    // A level north-facing camera with a 90 degree vertical FOV puts
+    // the sun (slope 0.4) at 30 percent of the screen height.
+    playerAt(0, 17);
+    camera.setFov(XM_PIDIV2);
+    capture("screenshots/sun.bmp");
+    advanceWind(30);
+    capture("screenshots/sun-drift.bmp");
+    check(brightness("screenshots/sun.bmp",0.5f,0.30f) >= 249 &&
+          brightness("screenshots/sun-drift.bmp",0.5f,0.30f) >= 249,
+          "sun stays aligned with scene lighting as clouds move");
     // A subpixel pan across the far canopy for comparing texture aliasing.
     playerAt(0, 32, 3.5f);
     camera.rotate(85.0f, 0);

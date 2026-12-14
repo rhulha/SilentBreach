@@ -10,7 +10,7 @@ namespace GameTextures {
     Texture generateGrassBlade(int size);
     Texture generateBark(int size);
     Texture generateLeaves(int size);
-    Texture generateSky(int size, bool hasSun);
+    Texture generateCloudNoise(int size);
     Texture generateGunmetal(int size);
     Texture generateMuzzleFlash(int size);
 }

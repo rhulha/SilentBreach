@@ -123,7 +123,9 @@ private:
     Audio audio;
     Heightmap heightmap;
     WorldCollision world;
-    std::vector<Mesh> meshes, skyMeshes;
+    std::vector<Mesh> meshes;
+    Mesh skyMesh;
+    double cloudPhase = 0;
 
     // A single crossed-card mesh is reused for every visible clump.
     Mesh grassMesh;

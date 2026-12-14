@@ -386,59 +386,16 @@ void Game::createTrees() {
 }
 
 void Game::createSky() {
-    const float S = 600.0f;
-
-    XMFLOAT3 corners[8] = {
-        {-S, -S, -S}, {S, -S, -S}, {S, -S, S}, {-S, -S, S},
-        {-S, S, -S}, {S, S, -S}, {S, S, S}, {-S, S, S},
+    // The pixel shader projects clouds by direction, independent of cube UVs.
+    constexpr float s = 600;
+    std::vector<Vertex> corners = {
+        {{-s,-s,-s},{}}, {{s,-s,-s},{}}, {{s,-s,s},{}}, {{-s,-s,s},{}},
+        {{-s, s,-s},{}}, {{s, s,-s},{}}, {{s, s,s},{}}, {{-s, s,s},{}}
     };
-
-    // Each side/top face: 4 corner indices with UVs oriented so the gradient's
-    // top (v=0) sits at the sky's top.
-    struct Face { int a, b, c, d; };
-    Face faces[5] = {
-        {7, 6, 2, 3}, // north (+z)
-        {5, 4, 0, 1}, // south (-z)
-        {6, 5, 1, 2}, // east  (+x)
-        {4, 7, 3, 0}, // west  (-x)
-        {4, 5, 6, 7}, // top   (+y)
-    };
-
-    // Inset half a texel from the true 0/1 edges: the sampler is address-mode
-    // WRAP (shared with tiling terrain textures) and these meshes have no
-    // mipmaps, so bilinear filtering exactly at u/v=0 or 1 would blend in the
-    // wrapped-around opposite edge -- e.g. the deep-blue zenith row bleeding
-    // with the pale horizon row, producing a visible seam at the top face.
-    const float texelInset = 0.5f / 512.0f;
-    XMFLOAT2 uv[4] = {
-        {texelInset, texelInset}, {1.0f - texelInset, texelInset},
-        {1.0f - texelInset, 1.0f - texelInset}, {texelInset, 1.0f - texelInset},
-    };
-    auto buildFace = [&](int fi, std::vector<Vertex>& verts, std::vector<uint32_t>& idx) {
-        Face f = faces[fi];
-        bool top = (fi == 4);
-        int ci[4] = {f.a, f.b, f.c, f.d};
-        uint32_t base = (uint32_t)verts.size();
-        for (int k = 0; k < 4; k++) {
-            // The top face samples the clear zenith so it matches the tops of
-            // the side faces (v=0) without a visible seam.
-            XMFLOAT2 texUv = top ? XMFLOAT2(0.5f, 0.02f) : uv[k];
-            verts.push_back({corners[ci[k]], texUv});
-        }
-        idx.insert(idx.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
-    };
-
-    // The +z face carries the sun; the remaining faces use a plain sky so the
-    // sun appears exactly once in the world.
-    std::vector<Vertex> sunV;
-    std::vector<uint32_t> sunI;
-    buildFace(0, sunV, sunI);
-    skyMeshes.push_back(createMesh(renderer,sunV, sunI, GameTextures::generateSky(512, true)));
-
-    std::vector<Vertex> skyV;
-    std::vector<uint32_t> skyI;
-    for (int fi = 1; fi < 5; fi++) buildFace(fi, skyV, skyI);
-    skyMeshes.push_back(createMesh(renderer,skyV, skyI, GameTextures::generateSky(512, false)));
+    skyMesh = createMesh(renderer, corners, {
+        7,6,2, 7,2,3, 5,4,0, 5,0,1, 6,5,1, 6,1,2,
+        4,7,3, 4,3,0, 4,5,6, 4,6,7, 0,1,2, 0,2,3
+    }, GameTextures::generateCloudNoise(512));
 }
 
 void Game::createWeapon() {

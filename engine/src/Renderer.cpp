@@ -569,6 +569,32 @@ float3 shadeSurface(VS_OUTPUT input, float3 n, float3 color) {
     return sqrt(indirect + SUN_COLOR * sun * (diffuse + specular));
 }
 
+// The cloud plane curves down towards the horizon to limit distant repetition.
+float4 sky(VS_OUTPUT input) : SV_TARGET {
+    float3 ray = normalize(-input.toEye);
+    float elevation = saturate(ray.y);
+    float3 blue = lerp(FOG_COLOR, float3(0.16,0.40,0.76), sqrt(elevation));
+    float d = length(ray - sunDirection.xyz);
+    float glow = exp(-6*d);
+    blue = lerp(blue, float3(1,0.94,0.78), glow);
+    float disk = 1 - smoothstep(0.018,0.026,d);
+
+    // The sky material supplies a wrapping drift phase in surface.x.
+    float2 uv = 0.135 * ray.xz / sqrt(elevation*elevation + 0.025)
+                - surface.x * float2(4,3);
+    float density = mainTex.Sample(mainSampler, uv).r;
+    float detail = mainTex.Sample(mainSampler, uv.yx * 3 + 0.37).r;
+    density += (detail - 0.5) * 0.32;
+    float cover = smoothstep(0.48,0.62,density) * smoothstep(0.015,0.19,elevation);
+
+    // Probe towards the sun for bright edges and blue-grey shaded interiors.
+    float ahead = mainTex.Sample(mainSampler, uv + sunDirection.xz * 0.022).r;
+    float light = saturate(0.52 + 2.5*(density-ahead) - 2.0*(density-0.58));
+    float3 cloud = lerp(float3(0.64,0.73,0.83),float3(1,0.99,0.96), light);
+    cloud += glow * float3(0.19,0.12,0.05);
+    return float4(lerp(lerp(blue, cloud, cover), float3(1,1,0.94), disk), 1);
+}
+
 float4 main(VS_OUTPUT input) : SV_TARGET {
     float4 color = sampleCutout(input.uv);
     float3 lit = color.rgb;
@@ -578,10 +604,7 @@ float4 main(VS_OUTPUT input) : SV_TARGET {
     else if (insideRoom(input.worldPos))
         lit *= lerp(0.22, 1, saturate(roomMin.w));
 
-    // Distance fog for world geometry; the sky sits at 600m+ and is exempt
-    // (it IS the backdrop the fog fades toward).
     float fog = saturate((input.viewDist - 70.0f) / 250.0f) * 0.75f;
-    if (input.viewDist > 500.0f) fog = 0.0f;
     lit = lerp(lit, FOG_COLOR, fog);
 
     return float4(lit, color.a);
@@ -594,6 +617,7 @@ float4 main(VS_OUTPUT input) : SV_TARGET {
     };
     compile(vsCode, "main", "vs_5_0", vsBlob);
     compile(psCode, "main", "ps_5_0", psBlob);
+    compile(psCode, "sky", "ps_5_0", skyPS);
     compile(vsCode, "shadow", "vs_5_0", shadowVS);
     compile(psCode, "shadow", "ps_5_0", shadowPS);
     const auto instanced = "#define INSTANCED 1\n" + vsCode;
@@ -635,6 +659,12 @@ void Renderer::createPipelineState() {
 
     if (FAILED(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipelineState))))
         throw std::runtime_error("Cannot create color pipeline");
+
+    auto skyDesc = psoDesc;
+    skyDesc.PS = {skyPS->GetBufferPointer(), skyPS->GetBufferSize()};
+    skyDesc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    if (FAILED(device->CreateGraphicsPipelineState(&skyDesc, IID_PPV_ARGS(&skyPipeline))))
+        throw std::runtime_error("Cannot create sky pipeline");
 
     auto createInstanced = [&](ID3DBlob* vs, ComPtr<ID3D12PipelineState>& pipeline) {
         auto desc = psoDesc;
@@ -1176,6 +1206,13 @@ void Renderer::drawInstances(const Mesh& mesh, uint32_t first, uint32_t count, W
 
 void Renderer::endInstances() {
     commandList->SetPipelineState(shadowPass ? shadowPipeline.Get() : pipelineState.Get());
+}
+
+void Renderer::drawSky(const Mesh& mesh, XMVECTOR eye) {
+    commandList->SetPipelineState(skyPipeline.Get());
+    const auto model = XMMatrixTranslationFromVector(eye);
+    recordDraw(mesh, WorldView, &model);
+    commandList->SetPipelineState(pipelineState.Get());
 }
 
 void Renderer::drawIndexed(const Mesh& mesh, const XMMATRIX& model, ID3D12Resource* posedVertices) {
