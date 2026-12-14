@@ -40,13 +40,17 @@ void Game::update(float dt, const Input& input) {
     const bool performance = input.isKeyPressed(VK_F3);
     if (performance && !previousPerformance) showPerformance = !showPerformance;
     previousPerformance = performance;
+    const bool syncKey = input.isKeyPressed(VK_F8);
+    if (syncKey && !previousVsync) vsync = !vsync;
+    previousVsync = syncKey;
     dt = std::clamp(dt, 0.0f, 0.05f);
     bool fire = input.isKeyPressed(VK_LBUTTON), reload = input.isKeyPressed('R');
     bool jump = input.isKeyPressed(VK_SPACE), takedown = input.isKeyPressed('F');
     bool pause = input.isKeyPressed('P'), restart = input.isKeyPressed(VK_RETURN);
     bool firePressed = fire && !previousFire, reloadPressed = reload && !previousReload;
     bool jumpPressed = jump && !previousJump, takedownPressed = takedown && !previousTakedown;
-    bool pausePressed = pause && !previousPause, restartPressed = restart && !previousRestart;
+    bool pausePressed = pause && !previousPause;
+    bool restartPressed = restart && !previousRestart && !input.isKeyPressed(VK_MENU);
     previousFire = fire; previousReload = reload; previousJump = jump;
     previousTakedown = takedown; previousPause = pause; previousRestart = restart;
     if (restartPressed && (mission != MissionState::Playing || paused)) {

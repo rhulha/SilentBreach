@@ -1,41 +1,85 @@
 #include "Window.h"
 #include <stdexcept>
-
-Window* Window::instance = nullptr;
+#include <algorithm>
 
 LRESULT CALLBACK Window::windowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
-    Window* pThis = nullptr;
-    if (msg == WM_CREATE) {
-        CREATESTRUCT* pCreate = reinterpret_cast<CREATESTRUCT*>(lparam);
-        pThis = reinterpret_cast<Window*>(pCreate->lpCreateParams);
-        SetWindowLongPtr(hwnd, GWLP_USERDATA, (LONG_PTR)pThis);
-    } else {
-        pThis = reinterpret_cast<Window*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+    auto* window = reinterpret_cast<Window*>(GetWindowLongPtr(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        window = static_cast<Window*>(reinterpret_cast<CREATESTRUCT*>(lparam)->lpCreateParams);
+        window->hwnd = hwnd;
+        SetWindowLongPtr(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
     }
-
-    if (!pThis && msg != WM_CREATE) return DefWindowProc(hwnd, msg, wparam, lparam);
+    if (!window) return DefWindowProc(hwnd, msg, wparam, lparam);
 
     switch (msg) {
         case WM_DESTROY:
-            pThis->shouldClose = true;
-            PostQuitMessage(0);
-            return 0;
         case WM_CLOSE:
-            pThis->shouldClose = true;
+            window->shouldClose = true;
             PostQuitMessage(0);
             return 0;
+        case WM_GETMINMAXINFO:
+            // Off-screen render checks can request a client larger than the
+            // desktop. Keep the system's normal drag limits for visible windows.
+            if (!IsWindowVisible(hwnd)) {
+                auto* limits = reinterpret_cast<MINMAXINFO*>(lparam);
+                limits->ptMaxTrackSize = {16384, 16384};
+                return 0;
+            }
+            break;
+        case WM_SIZE:
+            // Remember only the most recent client size. DXGI resizes after
+            // message dispatch, never from a nested Win32 callback.
+            window->width = wparam == SIZE_MINIMIZED ? 0 : LOWORD(lparam);
+            window->height = wparam == SIZE_MINIMIZED ? 0 : HIWORD(lparam);
+            window->refreshMouse();
+            return 0;
+        case WM_ENTERSIZEMOVE:
+            window->sizing = true;
+            window->releaseMouse();
+            return 0;
+        case WM_EXITSIZEMOVE:
+            window->sizing = false;
+            window->refreshMouse();
+            return 0;
+        case WM_MOVE:
         case WM_SETFOCUS:
-            if (pThis->gameplayCapture) pThis->captureMouse();
+            window->refreshMouse();
             return 0;
         case WM_KILLFOCUS:
-            pThis->releaseMouse();
+            window->releaseMouse();
             return 0;
+        case WM_SETCURSOR:
+            if (window->captured && LOWORD(lparam) == HTCLIENT) {
+                SetCursor(nullptr);
+                return TRUE;
+            }
+            break;
+        case WM_DISPLAYCHANGE:
+            if (window->isFullscreen) window->fitMonitor();
+            break;
+        case WM_DPICHANGED: {
+            const RECT& r = *reinterpret_cast<const RECT*>(lparam);
+            if (window->isFullscreen) window->fitMonitor();
+            else SetWindowPos(hwnd, nullptr, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                              SWP_NOZORDER | SWP_NOACTIVATE);
+            return 0;
+        }
+        case WM_SYSCHAR:
+            if (wparam == VK_RETURN) return 0;
+            break;
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN:
+            if (wparam == VK_F11 || (wparam == VK_RETURN && (lparam & (1L << 29)))) {
+                if (!(lparam & (1L << 30))) window->toggleFullscreen();
+                return 0;
+            }
+            break;
     }
-
     return DefWindowProc(hwnd, msg, wparam, lparam);
 }
 
-Window::Window(int w, int h, const std::string& title, bool visible) : width(w), height(h) {
+Window::Window(int w, int h, const std::string& title, bool visible, bool fullscreen)
+    : width(w), height(h) {
     const wchar_t CLASS_NAME[] = L"EngineWindow";
 
     WNDCLASS wc = {};
@@ -48,18 +92,31 @@ Window::Window(int w, int h, const std::string& title, bool visible) : width(w),
 
     std::wstring wtitle(title.begin(), title.end());
 
-    hwnd = CreateWindowEx(0, CLASS_NAME, wtitle.c_str(), WS_OVERLAPPEDWINDOW | (visible ? WS_VISIBLE : 0),
-                          CW_USEDEFAULT, CW_USEDEFAULT, width, height, nullptr, nullptr,
+    // Create hidden so the initial fullscreen transition never flashes a
+    // decorated window. The requested dimensions are client pixels.
+    hwnd = CreateWindowEx(0, CLASS_NAME, wtitle.c_str(), WS_OVERLAPPEDWINDOW,
+                          CW_USEDEFAULT, CW_USEDEFAULT, w, h, nullptr, nullptr,
                           GetModuleHandle(nullptr), this);
-
     if (!hwnd) throw std::runtime_error("Failed to create window");
 
-    instance = this;
-
-    RECT rect;
-    GetClientRect(hwnd, &rect);
-    width = rect.right - rect.left;
-    height = rect.bottom - rect.top;
+    RECT frame{0, 0, w, h};
+    AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(hwnd));
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor);
+    const auto& work = monitor.rcWork;
+    int outerW = frame.right-frame.left, outerH = frame.bottom-frame.top;
+    if (visible) {
+        outerW = (std::min)(outerW, int(work.right-work.left));
+        outerH = (std::min)(outerH, int(work.bottom-work.top));
+    }
+    SetWindowPos(hwnd, nullptr, (work.left+work.right-outerW)/2, (work.top+work.bottom-outerH)/2,
+                 outerW, outerH, SWP_NOACTIVATE | SWP_NOZORDER);
+    if (fullscreen) toggleFullscreen();
+    if (visible) ShowWindow(hwnd, SW_SHOWNORMAL);
+    RECT client{};
+    GetClientRect(hwnd, &client);
+    width = client.right;
+    height = client.bottom;
 }
 
 Window::~Window() {
@@ -77,41 +134,59 @@ bool Window::processMessages() {
     return !shouldClose;
 }
 
-void Window::captureMouse() {
-    RECT rect;
-    GetClientRect(hwnd, &rect);
-    POINT tl = {rect.left, rect.top};
-    POINT br = {rect.right, rect.bottom};
-    ClientToScreen(hwnd, &tl);
-    ClientToScreen(hwnd, &br);
-    RECT clip = {tl.x, tl.y, br.x, br.y};
+void Window::refreshMouse() {
+    if (!gameplayCapture || sizing || !width || !height || GetForegroundWindow() != hwnd) {
+        releaseMouse();
+        return;
+    }
+    RECT clip{};
+    GetClientRect(hwnd, &clip);
+    MapWindowPoints(hwnd, nullptr, reinterpret_cast<POINT*>(&clip), 2);
     ClipCursor(&clip);
-    while (ShowCursor(FALSE) >= 0) {}
+    SetCursor(nullptr);
+    captured = true;
 }
 
 void Window::releaseMouse() {
+    if (!captured) return;
     ClipCursor(nullptr);
-    while (ShowCursor(TRUE) < 0) {}
+    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+    captured = false;
 }
 
 void Window::setGameplayCapture(bool enabled) {
     if (gameplayCapture == enabled) return;
-    gameplayCapture=enabled;
-    if (enabled && GetForegroundWindow()==hwnd) captureMouse();
-    else releaseMouse();
+    gameplayCapture = enabled;
+    refreshMouse();
+}
+
+void Window::fitMonitor() {
+    MONITORINFO monitor{sizeof(MONITORINFO)};
+    if (!GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const auto& r = monitor.rcMonitor;
+    SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right-r.left, r.bottom-r.top,
+                 SWP_FRAMECHANGED | SWP_NOACTIVATE);
 }
 
 void Window::toggleFullscreen() {
-    DWORD style = GetWindowLong(hwnd, GWL_STYLE);
-    if (isFullscreen) {
-        SetWindowLong(hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
-        SetWindowPlacement(hwnd, &windowPlacement);
-        isFullscreen = false;
-    } else {
-        GetWindowPlacement(hwnd, &windowPlacement);
-        SetWindowLong(hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
-        SetWindowPos(hwnd, HWND_TOP, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN), SWP_NOZORDER | SWP_FRAMECHANGED);
+    releaseMouse();
+    if (!isFullscreen) {
+        if (!GetWindowPlacement(hwnd, &windowPlacement)) return;
+        if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
         isFullscreen = true;
+        const LONG style = GetWindowLong(hwnd, GWL_STYLE);
+        SetWindowLong(hwnd, GWL_STYLE, (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP);
+        fitMonitor();
+    } else {
+        isFullscreen = false;
+        const LONG style = GetWindowLong(hwnd, GWL_STYLE);
+        SetWindowLong(hwnd, GWL_STYLE, (style & ~WS_POPUP) | WS_OVERLAPPEDWINDOW);
+        // Startup enters fullscreen before the first ShowWindow call.
+        if (!IsWindowVisible(hwnd)) windowPlacement.showCmd = SW_HIDE;
+        else if (windowPlacement.showCmd == SW_HIDE) windowPlacement.showCmd = SW_SHOWNORMAL;
+        SetWindowPlacement(hwnd, &windowPlacement);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE |
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     }
-    captureMouse();
+    refreshMouse();
 }

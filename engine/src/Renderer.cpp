@@ -99,7 +99,8 @@ void Renderer::createDevice() {
 
 void Renderer::createSwapChain(HWND hwnd) {
     ComPtr<IDXGIFactory4> factory;
-    CreateDXGIFactory1(IID_PPV_ARGS(&factory));
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        throw std::runtime_error("Cannot create swap chain factory");
 
     DXGI_SWAP_CHAIN_DESC1 swapChainDesc = {};
     swapChainDesc.Width = width;
@@ -111,23 +112,46 @@ void Renderer::createSwapChain(HWND hwnd) {
     swapChainDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
 
     ComPtr<IDXGISwapChain1> tempSwapChain;
-    factory->CreateSwapChainForHwnd(commandQueue.Get(), hwnd, &swapChainDesc, nullptr, nullptr, &tempSwapChain);
-    tempSwapChain.As(&swapChain);
+    if (FAILED(factory->CreateSwapChainForHwnd(commandQueue.Get(), hwnd, &swapChainDesc,
+            nullptr, nullptr, &tempSwapChain)) || FAILED(tempSwapChain.As(&swapChain)))
+        throw std::runtime_error("Cannot create swap chain");
+    // Window owns Alt+Enter. Do not let DXGI enter exclusive fullscreen.
+    if (FAILED(factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)))
+        throw std::runtime_error("Cannot configure window association");
 
     frameIndex = swapChain->GetCurrentBackBufferIndex();
+}
+
+void Renderer::resize(int w, int h) {
+    if (w <= 0 || h <= 0 || (w == width && h == height)) return;
+
+    // endFrame and finishInitialization already wait for the queue fence.
+    // Release every back buffer, but keep the descriptor heaps: the other
+    // two DSV slots still refer to the fixed-size shadow maps.
+    for (auto& target : renderTargets) target.Reset();
+    depthBuffer.Reset();
+    if (FAILED(swapChain->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0)))
+        throw std::runtime_error("Cannot resize swap chain");
+    width = w;
+    height = h;
+    frameIndex = swapChain->GetCurrentBackBufferIndex();
+    createRenderTargets();
+    createDepthBuffer();
 }
 
 void Renderer::createRenderTargets() {
     D3D12_DESCRIPTOR_HEAP_DESC desc = {};
     desc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
     desc.NumDescriptors = 2;
-    device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&rtvHeap));
+    if (!rtvHeap && FAILED(device->CreateDescriptorHeap(&desc, IID_PPV_ARGS(&rtvHeap))))
+        throw std::runtime_error("Cannot create render target heap");
 
     rtvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtvHandle = rtvHeap->GetCPUDescriptorHandleForHeapStart();
     for (int i = 0; i < 2; i++) {
-        swapChain->GetBuffer(i, IID_PPV_ARGS(&renderTargets[i]));
+        if (FAILED(swapChain->GetBuffer(i, IID_PPV_ARGS(&renderTargets[i]))))
+            throw std::runtime_error("Cannot acquire swap chain buffer");
         device->CreateRenderTargetView(renderTargets[i].Get(), nullptr, rtvHandle);
         rtvHandle.ptr += rtvDescriptorSize;
     }
@@ -147,13 +171,15 @@ void Renderer::createDepthBuffer() {
     D3D12_CLEAR_VALUE clearValue = {DXGI_FORMAT_D32_FLOAT, {1.0f, 0}};
 
     D3D12_HEAP_PROPERTIES heapProps = {D3D12_HEAP_TYPE_DEFAULT};
-    device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &depthDesc,
-                                    D3D12_RESOURCE_STATE_DEPTH_WRITE, &clearValue, IID_PPV_ARGS(&depthBuffer));
+    if (FAILED(device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &depthDesc,
+            D3D12_RESOURCE_STATE_DEPTH_WRITE, &clearValue, IID_PPV_ARGS(&depthBuffer))))
+        throw std::runtime_error("Cannot allocate screen depth buffer");
 
     D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc = {};
     dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
     dsvHeapDesc.NumDescriptors = 3;
-    device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&dsvHeap));
+    if (!dsvHeap && FAILED(device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&dsvHeap))))
+        throw std::runtime_error("Cannot create depth descriptor heap");
 
     device->CreateDepthStencilView(depthBuffer.Get(), nullptr, dsvHeap->GetCPUDescriptorHandleForHeapStart());
 }
@@ -733,11 +759,10 @@ void Renderer::updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& 
     weaponConstantBuffer->Unmap(0, nullptr);
 }
 
-void Renderer::updateHudConstantBuffer() {
+void Renderer::updateHudConstantBuffer(float scaleX, float scaleY) {
     if (!hudConstantBuffer) return;
 
-    // Identity matrices: HUD vertices are supplied directly in clip space.
-    ConstantBuffer cb = {XMMatrixIdentity(), XMMatrixIdentity()};
+    ConstantBuffer cb = {XMMatrixIdentity(), XMMatrixScaling(scaleX, scaleY, 1.0f)};
     void* ptr;
     hudConstantBuffer->Map(0, nullptr, &ptr);
     memcpy(ptr, &cb, sizeof(cb));

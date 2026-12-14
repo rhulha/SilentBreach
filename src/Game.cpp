@@ -12,7 +12,6 @@
 
 Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: start");
-    camera.setAspectRatio(16.0f / 9.0f);
 
     heightmap.flattenArea(0.0f, 46.0f, 25.0f, 25.0f);
     world.setTerrain(&heightmap);
@@ -199,7 +198,8 @@ void Game::drawEnemies() {
     }
 }
 
-void Game::render(bool vsync) {
+void Game::render(bool allowVsync) {
+    camera.setAspectRatio(static_cast<float>(renderer.getWidth()) / renderer.getHeight());
     renderer.beginFrame();
     XMMATRIX proj = camera.getProjectionMatrix();
     // Match the sky sun at (0,240,600). The low angle compresses the 240 m
@@ -269,16 +269,18 @@ void Game::render(bool vsync) {
     }
 
     // HUD overlay (screen-space), drawn last so it sits on top of everything.
-    renderer.updateHudConstantBuffer();
+    // Uniform HUD scale fits the reference canvas, even on ultrawide displays.
+    const float relativeAspect = (renderer.getWidth() * 9.0f) / (renderer.getHeight() * 16.0f);
+    renderer.updateHudConstantBuffer(std::min(1.0f, 1.0f/relativeAspect), std::min(1.0f, relativeAspect));
     for (Mesh& m : hudMeshes) {
         renderer.drawIndexedHud(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV);
     }
-    drawHudText();
+    drawHudText(relativeAspect);
 
     std::string captureFilename;
     if (screenCapture.takePendingCapture(captureFilename)) {
         renderer.captureCurrentFrame(captureFilename);
     }
 
-    renderer.endFrame(vsync);
+    renderer.endFrame(allowVsync && vsync);
 }

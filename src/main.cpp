@@ -9,13 +9,16 @@
 std::ofstream g_debugLog("DirectXFPS_debug.log");
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    const bool windowed = std::string(arguments).find("--windowed") != std::string::npos;
     const bool benchmark = std::string(arguments).find("--benchmark-vegetation") != std::string::npos;
     const bool selfTest = std::string(arguments).find("--self-test") != std::string::npos;
     try {
         g_debugLog << "Starting app..." << std::endl << std::flush;
         OutputDebugStringA("Creating window...\n");
-        Window window(1280, 720, "Silent Breach - Jungle Lab", !selfTest && !benchmark);
-        g_debugLog << "Window created" << std::endl << std::flush;
+        Window window(1280, 720, "Silent Breach - Jungle Lab", !selfTest && !benchmark,
+                      !selfTest && !windowed);
+        g_debugLog << "Window created " << window.getWidth() << "x" << window.getHeight() << std::endl;
 
         g_debugLog << "Creating renderer..." << std::endl << std::flush;
         OutputDebugStringA("Creating renderer...\n");
@@ -30,18 +33,16 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
         Game game(renderer);
         g_debugLog << "Game created" << std::endl << std::flush;
         if (benchmark) return game.benchmarkVegetation() ? 0 : 2;
-        if (selfTest) return game.runEncounterChecks() ? 0 : 2;
+        if (selfTest) return game.runEncounterChecks(window) ? 0 : 2;
 
         g_debugLog << "Registering window..." << std::endl << std::flush;
         input.registerWindow(window.getHandle());
-        window.captureMouse();
         g_debugLog << "Window registered, entering game loop" << std::endl << std::flush;
 
         auto lastTime = std::chrono::high_resolution_clock::now();
         g_debugLog << "Game loop: starting" << std::endl << std::flush;
 
         int frameCount = 0;
-        bool previousFullscreen = false;
         while (true) {
             frameCount++;
             if (frameCount <= 5) {
@@ -81,6 +82,13 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
             try {
                 game.update(dt, input);
                 window.setGameplayCapture(game.capturesMouse());
+                if (window.getWidth() == 0 || window.getHeight() == 0) {
+                    input.resetMouseDelta();
+                    WaitMessage();
+                    lastTime = std::chrono::high_resolution_clock::now();
+                    continue;
+                }
+                renderer.resize(window.getWidth(), window.getHeight());
                 game.render();
                 input.resetMouseDelta();
             } catch (const std::exception& e) {
@@ -92,12 +100,6 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
                 g_debugLog << "Escape pressed, exiting" << std::endl << std::flush;
                 break;
             }
-
-            bool fullscreen = input.isKeyPressed(VK_F11);
-            if (fullscreen && !previousFullscreen) {
-                window.toggleFullscreen();
-            }
-            previousFullscreen = fullscreen;
 
             if (frameCount <= 5) {
                 g_debugLog << "Frame " << frameCount << ": done" << std::endl << std::flush;

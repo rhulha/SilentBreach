@@ -1,6 +1,7 @@
 // --self-test runs these checks after the real game and renderer initialize.
 // The checks exercise the same mission, ballistics and AI methods as gameplay.
 #include "Game.h"
+#include "Window.h"
 #include "GameTextures.h"
 #include <algorithm>
 #include <cmath>
@@ -33,7 +34,7 @@ bool Game::benchmarkVegetation() {
     return out.good() && plantStats.draws > 0;
 }
 
-bool Game::runEncounterChecks() {
+bool Game::runEncounterChecks(Window& window) {
     std::ofstream log("DirectXFPS_checks.log", std::ios::trunc);
     int passed = 0, failed = 0;
     auto check = [&](bool condition, const char* description) {
@@ -571,6 +572,55 @@ bool Game::runEncounterChecks() {
     camera.rotate(0, 0.25f);
     capture("screenshots/canopy-pan.bmp");
     resetEncounter();
+    // Exercise the same Win32 transitions as interactive play on the hidden
+    // test window. Read back rendered frames to verify the actual buffers.
+    const HWND hwnd = window.getHandle();
+    RECT original{};
+    GetWindowRect(hwnd, &original);
+    MONITORINFO display{sizeof(MONITORINFO)};
+    GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &display);
+    auto verifyFrame = [&](const char* path, int w, int h) {
+        renderer.resize(window.getWidth(), window.getHeight());
+        screenCapture.requestCapture(path);
+        render();
+        std::ifstream bmp(path, std::ios::binary);
+        BITMAPINFOHEADER info{};
+        bmp.seekg(sizeof(BITMAPFILEHEADER));
+        bmp.read(reinterpret_cast<char*>(&info), sizeof(info));
+        const auto projection = camera.getProjectionMatrix();
+        const float aspect = XMVectorGetY(projection.r[1]) / XMVectorGetX(projection.r[0]);
+        return bmp && info.biWidth == w && -info.biHeight == h &&
+               std::abs(aspect - float(w)/h) < 0.0001f;
+    };
+    SendMessage(hwnd, WM_KEYDOWN, VK_F11, 0);
+    SendMessage(hwnd, WM_KEYDOWN, VK_F11, 1L << 30);
+    RECT full{};
+    GetWindowRect(hwnd, &full);
+    showPerformance = true;
+    check(window.fullscreen() && EqualRect(&full, &display.rcMonitor) &&
+          verifyFrame("screenshots/native-fullscreen.bmp", full.right-full.left, full.bottom-full.top),
+          "fullscreen covers the current monitor at desktop resolution and ignores key repeat");
+    log << "Native fullscreen " << renderer.getWidth() << "x" << renderer.getHeight() << '\n';
+    SendMessage(hwnd, WM_SYSKEYDOWN, VK_RETURN, 1L << 29);
+    RECT restored{};
+    GetWindowRect(hwnd, &restored);
+    check(!window.fullscreen() && !IsWindowVisible(hwnd) && EqualRect(&original, &restored) &&
+          verifyFrame("screenshots/restored.bmp", 1280, 720),
+          "Alt+Enter restores window placement, decorations and client pixels");
+    renderer.resize(0, 0);
+    check(renderer.getWidth() == 1280 && renderer.getHeight() == 720,
+          "minimization leaves the last nonzero buffers intact");
+    auto resizeClient = [&](int w, int h, const char* path) {
+        RECT frame{0, 0, w, h};
+        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(hwnd));
+        SetWindowPos(hwnd, nullptr, 0, 0, frame.right-frame.left, frame.bottom-frame.top,
+                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        check(verifyFrame(path, w, h), path);
+    };
+    resizeClient(1024, 768, "screenshots/aspect-4x3.bmp");
+    resizeClient(1920, 810, "screenshots/aspect-wide.bmp");
+    resizeClient(1920, 1080, "screenshots/full-hd.bmp");
+    resizeClient(3840, 2160, "screenshots/uhd.bmp");
     log << "RESULT: " << passed << " passed, " << failed << " failed.\n";
     return failed == 0;
 }

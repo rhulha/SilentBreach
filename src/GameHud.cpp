@@ -1,5 +1,5 @@
 // Mission HUD, rendered with procedural bitmap text and a tiny color palette.
-// Layout uses a 1280x720 reference canvas, matching the game's fixed aspect ratio.
+// Edge anchors extend the 1280x720 reference canvas to fit the client area.
 #include "Game.h"
 #include "TextureGen.h"
 #include <algorithm>
@@ -105,16 +105,19 @@ void Game::createHud() {
     hudPanels.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();
 }
 
-void Game::drawHudText() {
+void Game::drawHudText(float relativeAspect) {
+    const float padX = canvasWidth * 0.5f * std::max(0.0f, relativeAspect - 1);
+    const float padY = canvasHeight * 0.5f * std::max(0.0f, 1/relativeAspect - 1);
+    XMFLOAT2 anchor{0, 0};
     std::vector<Vertex> textVertices, panelVertices;
     std::vector<uint32_t> textIndices, panelIndices;
     textVertices.reserve(1800);
     panelVertices.reserve(320);
     auto rect = [&](float x, float y, float w, float h, Color color, float z = panelDepth) {
-        appendRect(panelVertices, panelIndices, x, y, w, h, color, z);
+        appendRect(panelVertices, panelIndices, x + anchor.x, y + anchor.y, w, h, color, z);
     };
     auto text = [&](const std::string& value, float x, float y, float scale = 1.0f) {
-        emitText(textVertices, textIndices, value, x, y, scale);
+        emitText(textVertices, textIndices, value, x + anchor.x, y + anchor.y, scale);
     };
     auto centered = [&](const std::string& value, float x, float y, float scale = 1.0f) {
         text(value, x - textWidth(value, scale) * 0.5f, y, scale);
@@ -155,6 +158,7 @@ void Game::drawHudText() {
         centered("[ESC] EXIT", 640, 493, 0.8f);
     } else {
         // Mission checklist remains readable over foliage without covering the approach.
+        anchor = {-padX, -padY};
         rect(28, 26, 426, 108, Panel);
         rect(28, 26, 3, 108, Green, detailDepth);
         text("OPERATION GREEN VEIL", 44, 37, 1.05f);
@@ -182,6 +186,7 @@ void Game::drawHudText() {
         else if (bearing < -0.24f) bearingText = "< LAB ";
         else if (bearing > 0.24f) bearingText = "LAB > ";
         else bearingText = "^ LAB ";
+        anchor = {0, -padY};
         rect(489, 26, 302, 68, Panel);
         centered(std::string(cardinal) + "  " + std::to_string(headingDegrees), 640, 36, 0.85f);
         centered(bearingText + std::to_string(distance) + "M", 640, 66, 0.9f);
@@ -197,17 +202,20 @@ void Game::drawHudText() {
         std::string awareness = detection >= 0.99f ? "DETECTED" :
             combat ? "BREAK LINE OF SIGHT" : detection > 0.01f ? "BECOMING VISIBLE" :
             searching ? "GUARDS INVESTIGATING" : "UNSEEN";
+        anchor = {padX, -padY};
         rect(936, 26, 316, 108, Panel);
         rect(1249, 26, 3, 108, detectionColor, detailDepth);
         text(awareness, 952, 37, 0.9f);
         progressBar(954, 73, 280, detection, detectionColor);
         text(crouched ? "CROUCHED / QUIET" : "STANDING", 952, 100, 0.85f);
 
+        anchor = {-padX, padY};
         rect(28, 628, 246, 66, Panel);
         text("HEALTH", 43, 639, 0.85f);
         text(std::to_string(health), 165, 634, 1.35f);
         progressBar(46, 678, 208, health / 100.0f, health <= 30 ? Red : Green);
 
+        anchor = {padX, padY};
         rect(988, 616, 264, 78, Panel);
         text(reloadTime > 0.0f ? "RELOADING" : "SUPPRESSED PISTOL", 1002, 626, 0.85f);
         text(std::to_string(magAmmo) + " / " + std::to_string(reserveAmmo), 1003, 649, 1.55f);
@@ -216,10 +224,12 @@ void Game::drawHudText() {
         else if (magAmmo == 0)
             centered(reserveAmmo > 0 ? "[R] RELOAD" : "NO AMMO - USE TAKEDOWNS", 1120, 592, 0.8f);
 
+        anchor = {0, padY};
         centered("WASD MOVE   CTRL CROUCH   RMB AIM   LMB FIRE", 630, 644, 0.73f);
         centered("R RELOAD   F TAKEDOWN   E INTERACT   SPACE JUMP", 630, 666, 0.73f);
         centered("P PAUSE   ESC EXIT", 630, 698, 0.63f);
 
+        anchor = {0, 0};
         // Aim marks contract when aiming; hit feedback sits outside their arms.
         float gap = aiming ? 3.0f : 6.0f;
         float length = aiming ? 3.0f : 6.0f;
@@ -248,10 +258,11 @@ void Game::drawHudText() {
         }
         if (damageFlash > 0.0f) {
             float width = 5.0f + 12.0f * std::clamp(damageFlash, 0.0f, 1.0f);
-            rect(0, 0, canvasWidth, width, Red, 0.0005f);
-            rect(0, canvasHeight - width, canvasWidth, width, Red, 0.0005f);
-            rect(0, width, width, canvasHeight - width * 2, Red, 0.0005f);
-            rect(canvasWidth - width, width, width, canvasHeight - width * 2, Red, 0.0005f);
+            const float w = canvasWidth + 2*padX, h = canvasHeight + 2*padY;
+            rect(-padX, -padY, w, width, Red, 0.0005f);
+            rect(-padX, h-padY-width, w, width, Red, 0.0005f);
+            rect(-padX, width-padY, width, h-2*width, Red, 0.0005f);
+            rect(w-padX-width, width-padY, width, h-2*width, Red, 0.0005f);
         }
 
         std::string interaction;
@@ -286,14 +297,17 @@ void Game::drawHudText() {
     }
 
     if (showPerformance) {
-        rect(28, 146, 264, 112, Panel);
-        rect(28, 146, 3, 112, Green, detailDepth);
+        anchor = {-padX, -padY};
+        rect(28, 146, 264, 136, Panel);
+        rect(28, 146, 3, 136, Green, detailDepth);
         text("FPS " + (fps ? std::to_string(fps) : std::string("--")), 44, 156);
         text("PLANTS " + std::to_string(plantStats.visible) + "  LOD " +
              std::to_string(plantStats.distant), 44, 184, 0.77f);
         text("DRAWS " + std::to_string(plantStats.draws) + "  TRIS " +
              std::to_string(plantStats.triangles/1000) + "K", 44, 208, 0.77f);
         text("GRASS " + std::to_string(grassTransforms.size()), 44, 232, 0.77f);
+        text(std::to_string(renderer.getWidth()) + "X" + std::to_string(renderer.getHeight()) +
+             (vsync ? "  VSYNC ON" : "  VSYNC OFF"), 44, 256, 0.77f);
     }
 
     auto draw = [&](Mesh& mesh, const std::vector<Vertex>& vertices,

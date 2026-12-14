@@ -4,13 +4,12 @@
 
 class Window {
 public:
-    Window(int width, int height, const std::string& title, bool visible = true);
+    Window(int width, int height, const std::string& title, bool visible = true, bool fullscreen = false);
     ~Window();
 
     bool processMessages();
     void toggleFullscreen();
-    void captureMouse();
-    void releaseMouse();
+    bool fullscreen() const { return isFullscreen; }
     void setGameplayCapture(bool enabled);
     HWND getHandle() const { return hwnd; }
     int getWidth() const { return width; }
@@ -19,12 +18,15 @@ public:
 private:
     static LRESULT CALLBACK windowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
 
+    void refreshMouse();
+    void releaseMouse();
+    void fitMonitor();
+
     HWND hwnd = nullptr;
     int width, height;
     bool shouldClose = false;
     bool gameplayCapture = true;
+    bool captured = false, sizing = false;
     bool isFullscreen = false;
-    WINDOWPLACEMENT windowPlacement = {};
-
-    static Window* instance;
+    WINDOWPLACEMENT windowPlacement{sizeof(WINDOWPLACEMENT)};
 };

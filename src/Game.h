@@ -45,15 +45,17 @@ struct Enemy {
     uint32_t seenBodies = 0;
 };
 
+class Window;
+
 class Game {
 public:
     Game(Renderer& renderer);
     ~Game();
 
     void update(float dt, const Input& input);
-    void render(bool vsync = true);
+    void render(bool allowVsync = true);
     bool benchmarkVegetation();
-    bool runEncounterChecks();
+    bool runEncounterChecks(Window& window);
     bool capturesMouse() const { return !paused && mission == MissionState::Playing; }
 
 private:
@@ -85,7 +87,7 @@ private:
     void createWeapon();
     void createHud();
     void updateEnemySkinning();
-    void drawHudText();
+    void drawHudText(float relativeAspect);
     void createSounds();
     void updateSoundscape(float dt);
     void playAt(SoundCue cue, WorldPoint source, float volume, float range, float pitch = 1);
@@ -132,6 +134,7 @@ private:
         unsigned distant = 0;
     } plantStats, shadowStats;
     bool showPerformance = false, previousPerformance = false;
+    bool vsync = true, previousVsync = false;
     float fpsTime = 0;
     int fpsFrames = 0, fps = 0;
 

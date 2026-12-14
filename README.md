@@ -38,6 +38,12 @@ To regenerate the model and preview from PowerShell:
 
 The `.blend` keeps individual parts and bevel modifiers editable. The GLB contains only the weapon, with modifiers applied and parts joined by material. Its geometry is a visual game prop.
 
+## Display
+
+The game starts in borderless fullscreen at the current monitor's desktop resolution. Launch `DirectXFPS.exe --windowed` for a resizable 1280 × 720 window, reduced if necessary to fit the desktop. F11 or Alt+Enter restores the previous window size and position. To switch monitors, move the window to the desired display and toggle fullscreen again.
+
+The camera, HUD and screenshots follow the actual render size. VSync starts enabled each time you launch the game.
+
 ## Controls
 
 | Input | Action |
@@ -53,8 +59,9 @@ The `.blend` keeps individual parts and bevel modifiers editable. The GLB contai
 | Space | Jump |
 | P | Pause / resume |
 | Enter | Restart from pause, death or completion |
-| F3 | Toggle FPS and vegetation statistics |
-| F11 | Toggle fullscreen |
+| F3 | Show or hide FPS, resolution, VSync and vegetation statistics |
+| F8 | Toggle VSync for this session |
+| F11 or Alt+Enter | Toggle borderless fullscreen |
 | F12 | Save a screenshot |
 | Escape | Exit |
 
@@ -94,7 +101,9 @@ Start-Process -FilePath .\bin\Release\DirectXFPS.exe -ArgumentList '--benchmark-
 Import-Csv .\bin\Release\DirectXFPS_vegetation.csv
 ```
 
-The hidden benchmark renders three stationary views with VSync disabled. It warms up each view for 10 frames and records 120 more. The CSV reports plant counts and the median and 95th-percentile render times in milliseconds, including the GPU fence. The benchmark advances wind by a fixed 1/60 second per measured frame and excludes gameplay updates and screen capture. Normal gameplay keeps VSync enabled.
+The hidden benchmark renders three stationary views at desktop resolution with VSync disabled. Add `--windowed` to the argument string for repeatable 1280 × 720 runs. Check `DirectXFPS_debug.log` for the actual resolution before comparing results.
+
+The benchmark warms up each view for 10 frames and records 120 more. The CSV reports plant counts and the median and 95th-percentile render times in milliseconds, including the GPU fence. The benchmark advances wind by a fixed 1/60 second per measured frame and excludes gameplay updates and screen capture.
 
 ## Verification
 

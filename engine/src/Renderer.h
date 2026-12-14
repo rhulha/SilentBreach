@@ -40,6 +40,10 @@ public:
 
     void finishInitialization();
     enum class ShadowLayer { Static, Dynamic };
+    // Resize only between frames, after the previous submission has completed.
+    void resize(int width, int height);
+    int getWidth() const { return width; }
+    int getHeight() const { return height; }
     void beginFrame();
     void beginShadowPass(ShadowLayer layer);
     void endShadowPass(ShadowLayer layer);
@@ -64,7 +68,7 @@ public:
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
                               const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection);
     void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
-    void updateHudConstantBuffer();
+    void updateHudConstantBuffer(float scaleX, float scaleY);
     void captureCurrentFrame(const std::string& filename);
 
     void drawIndexed(
@@ -91,8 +95,7 @@ public:
         D3D12_GPU_DESCRIPTOR_HANDLE texture
     );
 
-    // Draws using the HUD constant buffer (identity matrices) so vertices are
-    // treated as clip-space coordinates for a screen-space overlay.
+    // The HUD projection fits reference coordinates to the current aspect ratio.
     void drawIndexedHud(
         ID3D12Resource* vertexBuffer,
         ID3D12Resource* indexBuffer,
