@@ -10,13 +10,15 @@
 #include "WorldCollision.h"
 #include "Mesh.h"
 #include <directxmath.h>
+#include <DirectXCollision.h>
+#include <array>
 #include <vector>
 #include <string>
 
 using namespace DirectX;
 
 struct Tree {
-    float x, z;
+    float x, z, radius, height;
 };
 
 enum class GuardState { Patrol, Investigate, Combat, Search };
@@ -101,9 +103,14 @@ private:
     std::vector<Vertex> grassVerts;
 
     std::vector<Tree> trees;
-    std::vector<std::vector<Mesh>> treeKinds; // parts of each loaded tree GLB, reused per instance
-    std::vector<int> treeKindIndex;           // which kind each instance draws
-    std::vector<XMFLOAT4X4> treeInstances;    // per-tree model matrices
+    enum Plant { Palm, Ceiba, Heliconia, Fern, PlantCount };
+    struct PlantInstance {
+        Plant kind;
+        XMFLOAT4X4 transform;
+        BoundingSphere bounds;
+    };
+    std::array<std::vector<Mesh>, PlantCount> vegetation;
+    std::vector<PlantInstance> plants;
 
     std::vector<Mesh> enemyParts;          // shared index buffers/textures per model mesh
     std::vector<ID3D12Resource*> enemyTextures;
@@ -163,7 +170,6 @@ private:
     const float eyeHeight = 1.7f;
     const float jumpSpeed = 6.0f;
     const float gravity = 18.0f;
-    const float treeRadius = 1.4f;
     const float fireRate = 0.18f;
     const float recoilDuration = 0.12f;
     const float flashDuration = 0.05f;

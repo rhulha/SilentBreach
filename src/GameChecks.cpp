@@ -193,8 +193,20 @@ bool Game::runEncounterChecks() {
                   return e.fallTime == 0 && !e.deathPoseUploaded && e.deathSourcePose.empty() && e.deathGroundOffset == 0;
               }), "retry clears corpse poses, clocks and terrain offsets");
     }
+    // The animation checks use an isolated arena. Restore the actual camp and forest.
+    world = originalWorld;
     resetEncounter();
     const std::vector<Enemy> initial = enemies;
+    std::array<size_t, PlantCount> counts{};
+    for (const PlantInstance& plant : plants) ++counts[plant.kind];
+    check(vegetation[Palm].size() == 2 && vegetation[Ceiba].size() == 2 &&
+          vegetation[Heliconia].size() == 1 && vegetation[Fern].size() == 1 &&
+          std::all_of(counts.begin(), counts.end(), [](size_t count) { return count > 0; }),
+          "all four rainforest models load and populate the scene");
+    check(trees.size() == counts[Palm] + counts[Ceiba] &&
+          std::all_of(trees.begin(), trees.end(), [&](const Tree& t) {
+              return world.blocked(t.x, t.z, 0.1f, heightmap.heightAt(t.x,t.z), 1.7f);
+          }), "only woody plants register trunks and every trunk blocks movement");
     const WorldPoint spawn{0, heightmap.heightAt(0, 0), 0};
     check(!world.findPath(spawn, shutdownPoint).empty(), "camp navigation connects the player approach to the shutdown console");
     bool routesReachable = true;
@@ -451,6 +463,9 @@ bool Game::runEncounterChecks() {
     playerAt(0, 0, 5);
     aimAt({30, heightmap.heightAt(30, 0), 0});
     capture("screenshots/forest-shadows.bmp");
+    playerAt(0, 3);
+    aimAt({-8, heightmap.heightAt(-8, 10) + 4, 10});
+    capture("screenshots/rainforest-trail.bmp");
     resetEncounter();
     log << "RESULT: " << passed << " passed, " << failed << " failed.\n";
     return failed == 0;

@@ -7,6 +7,7 @@
 #include "ModelLoader.h"
 #include <cmath>
 #include <string>
+#include <random>
 
 // Box with independent half-extents. Each face maps to a fixed row of the
 // gunmetal gradient so up-facing faces look lit and down-facing ones shaded.
@@ -222,13 +223,13 @@ void Game::updateGrass() {
 void Game::createTrees() {
     float half = heightmap.worldSize() * 0.5f;
 
-    // SeedThree-exported trees (models/tree_*.glb): baked merged meshes in
-    // meters, trunk base at the local origin, bark + alpha-keyed leaf-card
-    // textures embedded. Unskinned, so each mesh is placed by its node's
-    // global transform, Z-flipped into our left-handed world, and normalized
-    // to a common height; instances then reuse the parts via model matrices.
-    const char* files[] = {"models\\tree_oak.glb", "models\\tree_maple.glb", "models\\tree_pine.glb"};
-    for (const char* file : files) {
+    // Assets use meters with the stem base at the origin. Preserve each
+    // species' natural proportions and keep indices stable if a file is missing.
+    const char* files[PlantCount] = {"models\\rainforest_palm.glb", "models\\rainforest_ceiba.glb",
+                                     "models\\rainforest_heliconia.glb", "models\\rainforest_fern.glb"};
+    BoundingSphere bounds[PlantCount];
+    for (int kind = 0; kind < PlantCount; ++kind) {
+        const char* file = files[kind];
         SkinnedModel model;
         if (!loadSkinnedGlb(file, model)) {
             GameLogToFile((std::string("createTrees: failed to load ") + file).c_str());
@@ -238,9 +239,9 @@ void Game::createTrees() {
         std::vector<GltfMat> globals;
         poseAnimation(model, -1, 0.0f, globals);
 
-        // World-space (glTF) vertices per mesh, plus the model's overall height.
+        // Bake node transforms and convert to the left-handed world.
         std::vector<std::vector<Vertex>> partVerts(model.meshes.size());
-        float maxY = 0.0f;
+        std::vector<XMFLOAT3> points;
         for (size_t mi = 0; mi < model.meshes.size(); mi++) {
             const SkinnedMesh& sm = model.meshes[mi];
             const GltfMat& g = globals[sm.node];
@@ -250,83 +251,88 @@ void Game::createTrees() {
                 float wx = g[0] * p.x + g[4] * p.y + g[8] * p.z + g[12];
                 float wy = g[1] * p.x + g[5] * p.y + g[9] * p.z + g[13];
                 float wz = g[2] * p.x + g[6] * p.y + g[10] * p.z + g[14];
-                // Leaf-card normals arrive dome-bent from the SeedThree export,
-                // shading the canopy as one rounded mass under the sun.
                 const XMFLOAT3& n = sm.vertices[i].normal;
                 float nx = g[0] * n.x + g[4] * n.y + g[8] * n.z;
                 float ny = g[1] * n.x + g[5] * n.y + g[9] * n.z;
                 float nz = g[2] * n.x + g[6] * n.y + g[10] * n.z;
                 partVerts[mi][i] = {XMFLOAT3(wx, wy, -wz), sm.vertices[i].uv, XMFLOAT3(nx, ny, -nz)};
-                maxY = fmaxf(maxY, wy);
+                points.push_back(partVerts[mi][i].position);
             }
         }
-        float norm = maxY > 0.001f ? 11.0f / maxY : 1.0f; // all species ~11m before instance scaling
-        for (std::vector<Vertex>& verts : partVerts) {
-            for (Vertex& v : verts) {
-                v.position.x *= norm;
-                v.position.y *= norm;
-                v.position.z *= norm;
-            }
-        }
+        if (points.empty()) continue;
+        BoundingSphere::CreateFromPoints(bounds[kind], points.size(), points.data(), sizeof(XMFLOAT3));
 
-        // Upload the embedded textures once; parts share them by index.
-        std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> imageSRVs(model.images.size());
-        std::vector<bool> imageValid(model.images.size(), false);
-        for (size_t i = 0; i < model.images.size(); i++) {
-            GltfImage& im = model.images[i];
-            if (im.pixels.empty()) continue;
-            // The tree albedos ship at 1-2K but createTexture uploads a single
-            // mip, so distant minification would alias at full size.
-            TextureGen::downsampleToMax(im.pixels, im.width, im.height, 512);
-            ID3D12Resource* tex = renderer.createTexture(im.pixels.data(), im.width, im.height).Detach();
-            imageSRVs[i] = renderer.createTextureSRV(tex);
-            imageValid[i] = true;
-        }
-
-        std::vector<Mesh> parts;
-        for (size_t mi = 0; mi < model.meshes.size(); mi++) {
+        // One embedded texture per material. createMesh retains the texture
+        // alongside its buffers so it is released with the rest of the scene.
+        for (size_t mi = 0; mi < model.meshes.size(); ++mi) {
             const SkinnedMesh& sm = model.meshes[mi];
-            Mesh part;
-            part.vertexBuffer = renderer.createVertexBuffer(partVerts[mi].data(), partVerts[mi].size() * sizeof(Vertex)).Detach();
-            part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t)).Detach();
-            part.vertexCount = (uint32_t)partVerts[mi].size();
-            part.indexCount = (uint32_t)sm.indices.size();
-            if (sm.imageIndex >= 0 && sm.imageIndex < (int)imageValid.size() && imageValid[sm.imageIndex]) {
-                part.textureSRV = imageSRVs[sm.imageIndex];
-            } else {
-                uint32_t solid = 0xFF3A6B4Fu; // ABGR mid-green fallback
-                part.texture = renderer.createTexture(&solid, 1, 1).Detach();
-                part.textureSRV = renderer.createTextureSRV(part.texture);
-            }
-            parts.push_back(part);
+            if (sm.imageIndex < 0 || sm.imageIndex >= static_cast<int>(model.images.size())) continue;
+            const auto& image = model.images[sm.imageIndex];
+            if (image.pixels.empty() || sm.indices.empty()) continue;
+            vegetation[kind].push_back(createMesh(renderer, partVerts[mi], sm.indices,
+                Texture{image.pixels, image.width, image.height}));
         }
-        treeKinds.push_back(std::move(parts));
         GameLogToFile((std::string("createTrees: loaded ") + file).c_str());
     }
-    if (treeKinds.empty()) {
-        GameLogToFile("createTrees: no tree models loaded, level has no trees");
-        return;
+    std::mt19937 seed(31279);
+    auto random = [&]() { return static_cast<float>(seed() >> 8) / 16777216.0f; };
+    auto place = [&](Plant kind, float x, float z, float scale, float yaw = -1.0f) {
+        if (yaw < 0) yaw = random() * XM_2PI;
+        if (vegetation[kind].empty()) return;
+        const float y = heightmap.heightAt(x, z);
+        const XMMATRIX model = XMMatrixScaling(scale, scale, scale) *
+            XMMatrixRotationY(yaw) * XMMatrixTranslation(x, y, z);
+        PlantInstance plant{};
+        plant.kind = kind;
+        XMStoreFloat4x4(&plant.transform, model);
+        bounds[kind].Transform(plant.bounds, model);
+        plants.push_back(plant);
+        // Only trunks are solid and serve as perches for forest sounds.
+        if (kind == Palm || kind == Ceiba)
+            trees.push_back({x, z, (kind == Palm ? 0.28f : 0.61f)*scale,
+                              (kind == Palm ? 6.0f : 10.0f)*scale});
+    };
+
+    // A palm at the bend frames the entrance without closing the path.
+    place(Palm, -7.5f, 9.0f, 0.87f, 2.2f);
+
+    // Leave room for crowns at the compound, insertion and western path.
+    for (int i = 0; i < 630; ++i) {
+        const float x = (random()*2-1)*(half-9), z = (random()*2-1)*(half-9);
+        if (x*x + z*z < 81 || (fabsf(x) < 29 && z > 17 && z < 75) ||
+            (fabsf(x) < 6 && z > -12 && z < 23) ||
+            (x > -30 && x < -22 && z > 8 && z < 50)) continue;
+        bool crowded = false;
+        for (const Tree& tree : trees) {
+            const float dx = tree.x-x, dz = tree.z-z;
+            if (dx*dx + dz*dz < 12) { crowded = true; break; }
+        }
+        if (crowded) continue;
+        const bool palm = random() < 0.55f;
+        place(palm ? Palm : Ceiba, x, z, 0.70f + random()*0.54f);
     }
 
-    for (int i = 0; i < 390; i++) {
-        float x = (hashRand(i * 2 + 1) * 2.0f - 1.0f) * (half - 12.0f);
-        float z = (hashRand(i * 2 + 2) * 2.0f - 1.0f) * (half - 12.0f);
-        if (x * x + z * z < 100.0f) continue; // keep the spawn area clear
-        // Canopies have a margin around the clearing. Both the front path and
-        // the western flank stay physically reachable from the insertion point.
-        if (fabsf(x) < 29.0f && z > 17.0f && z < 75.0f) continue;
-        if (fabsf(x) < 7.0f && z > -12.0f && z < 23.0f) continue;
-        if (x > -30.0f && x < -22.0f && z > 8.0f && z < 50.0f) continue;
-        trees.push_back({x, z});
+    // Small colonies share a dominant species. Keep the low growth soft
+    // and out of the walking corridors, with a few clusters near the trail.
+    for (int i = 0; i < 820; ++i) {
+        const float cx = (random()*2-1)*(half-6), cz = (random()*2-1)*(half-6);
+        const int count = 2 + static_cast<int>(random()*5);
+        const bool grove = random() < 0.48f;
+        for (int j = 0; j < count; ++j) {
+            const float x = cx + (random()*2-1)*3, z = cz + (random()*2-1)*3;
+            if (x*x+z*z < 16 || (fabsf(x) < 22 && z > 24 && z < 68) ||
+                (fabsf(x) < 3.8f && z > -7 && z < 27) ||
+                (x > -28 && x < -21 && z > 2 && z < 50)) continue;
+            place(grove && j%3 != 2 ? Heliconia : Fern, x, z, 0.60f + random()*0.68f);
+        }
+    }
 
-        float groundY = heightmap.heightAt(x, z) - 0.3f;
-        float s = 0.75f + hashRand(i * 5 + 9) * 0.5f; // ~8-14m trees after the 11m normalization
-        float yaw = hashRand(i * 7 + 3) * XM_2PI;
-        XMMATRIX m = XMMatrixScaling(s, s, s) * XMMatrixRotationY(yaw) * XMMatrixTranslation(x, groundY, z);
-        XMFLOAT4X4 f;
-        XMStoreFloat4x4(&f, m);
-        treeInstances.push_back(f);
-        treeKindIndex.push_back((int)(hashRand(i * 11 + 4) * (float)treeKinds.size()) % (int)treeKinds.size());
+    // Ferns follow the trail edges, with taller leaves set farther back.
+    for (float side : {-1.0f, 1.0f}) {
+        for (float z = 2.8f; z < 22; z += 1.3f + random()*1.9f) {
+            place(Fern, side*(3.6f + random()), z, 0.68f + random()*0.55f);
+            place(Heliconia, side*(5 + random()*1.7f), z + random(), 0.8f + random()*0.42f);
+        }
     }
 }
 

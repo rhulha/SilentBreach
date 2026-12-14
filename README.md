@@ -10,7 +10,7 @@ Inside the lab, approach the marked POWER console and hold E for three seconds. 
 
 ## Implemented
 
-- Procedural 240 x 240 m forest, imported trees, nearby grass, directional lighting and fog.
+- Procedural 240 x 240 m rainforest with ceiba-style canopy trees, palms, heliconias, ferns, grass and directional shadows.
 - One authored compound with two entrances, solid cover, an enclosed lab, equipment and signs.
 - Six guards with independent animation, patrols, accumulating visual detection, hearing, investigation, last-known-position searches, body discovery and nearby warnings.
 - Shared collision for movement, bullets and sight, with terrain obstruction and grid navigation around obstacles.
@@ -71,6 +71,10 @@ bin\Debug\DirectXFPS.exe
 ```
 
 Assets are copied beside the executable by the build. No external engine or package installation is needed; the model loader vendors cgltf and stb_image.
+
+## Vegetation
+
+The game loads the four embedded-texture models in `models/rainforest_*.glb`. To regenerate them, install NumPy, Pillow and trimesh and run `python tools/create_rainforest.py`. The models use meters and a ground-level origin. Placement, trunk collision dimensions and trail clearances are defined in `Game::createTrees` in `src/GameScene.cpp`.
 
 ## Verification
 

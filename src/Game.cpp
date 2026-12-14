@@ -22,7 +22,7 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: trees created");
     for (const Tree& t : trees) {
         float y = heightmap.heightAt(t.x, t.z);
-        world.addBox({{t.x - 0.65f, y, t.z - 0.65f}, {t.x + 0.65f, y + 8.0f, t.z + 0.65f}});
+        world.addBox({{t.x - t.radius, y, t.z - t.radius}, {t.x + t.radius, y + t.height, t.z + t.radius}});
     }
     createCamp();
     createEnemies();
@@ -52,7 +52,7 @@ Game::~Game() {
     };
     for (const auto& m : meshes) collect(m);
     for (const auto& m : skyMeshes) collect(m);
-    for (const auto& kind : treeKinds) for (const auto& m : kind) collect(m);
+    for (const auto& kind : vegetation) for (const auto& m : kind) collect(m);
     for (const auto& m : enemyParts) collect(m);
     for (const auto& m : weaponParts) collect(m);
     for (const auto& m : hudMeshes) collect(m);
@@ -70,18 +70,17 @@ void Game::drawStaticWorld(bool shadowPass) {
         }
     }
 
-    // Off-camera trees can still cast shadows into the view.
-    XMVECTOR camPos = camera.getPosition();
-    XMVECTOR camFwd = camera.getForward();
-    for (size_t i = 0; i < treeInstances.size(); i++) {
-        const XMFLOAT4X4& f = treeInstances[i];
-        // Sphere at mid-tree height; radius covers the tallest scaled canopy.
-        XMVECTOR center = XMVectorSet(f._41, f._42 + 6.0f, f._43, 1.0f);
-        float d = XMVectorGetX(XMVector3Dot(camFwd, XMVectorSubtract(center, camPos)));
-        if (!shadowPass && d < -10.0f) continue;
-
-        XMMATRIX model = XMLoadFloat4x4(&f);
-        for (Mesh& part : treeKinds[treeKindIndex[i]]) {
+    // Keep off-screen casters in the cached sun pass.
+    BoundingFrustum frustum;
+    if (!shadowPass) {
+        BoundingFrustum view;
+        BoundingFrustum::CreateFromMatrix(view, camera.getProjectionMatrix());
+        view.Transform(frustum, XMMatrixInverse(nullptr, camera.getViewMatrix()));
+    }
+    for (const PlantInstance& plant : plants) {
+        if (!shadowPass && !frustum.Intersects(plant.bounds)) continue;
+        XMMATRIX model = XMLoadFloat4x4(&plant.transform);
+        for (const Mesh& part : vegetation[plant.kind]) {
             renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
                                  part.vertexCount, part.textureSRV, model);
         }
