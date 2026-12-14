@@ -190,7 +190,14 @@ void Game::render(bool allowVsync) {
     const XMMATRIX lightView = XMMatrixLookAtLH(XMVectorAdd(center, XMVectorScale(sun, 160)),
                                                 center, XMVectorSet(0, 1, 0, 0));
     const XMMATRIX lightProj = XMMatrixOrthographicLH(256, 144, 1, 320);
-    renderer.updateConstantBuffer(camera.getViewMatrix(), proj, lightView * lightProj, sun);
+    CeilingLights lights;
+    if (compoundLoaded) {
+        const float floor = heightmap.heightAt(0,46);
+        lights.lower = {0.1f, floor, 45.01f, productionDisabled ? 0.f : 1.f};
+        lights.upper = {15.9f, floor+3.51f, 58.95f, floor+3.1f};
+        lights.grid = {3,46,5,4};
+    }
+    renderer.updateConstantBuffer(camera.getViewMatrix(), proj, lightView * lightProj, sun, lights);
 
     if (!staticShadowsReady) {
         renderer.beginShadowPass(Renderer::ShadowLayer::Static);

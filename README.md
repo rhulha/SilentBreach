@@ -16,7 +16,7 @@ Inside the lab, approach the marked POWER console and hold E for three seconds. 
 - **Rendering.** Directional shadow maps cover the terrain, camp, vegetation and guards. Instanced plants use frustum culling and distance-based detail. Wind moves the grass, palm fronds and canopy leaves.
 - **Audio.** A looping [field recording from Chocó, Colombia](sounds/CREDITS.md) fades down inside the lab. Bird and frog calls, guard footsteps, alerts and gunfire use stereo panning and distance attenuation. Footsteps change between grass and gravel and become quieter when crouched.
 
-The camp still uses simple geometry. Body discovery triggers a local response. Camp-wide alarms, reinforcements, additional missions and saved progress are planned. See [GOAL.md](GOAL.md) for the design goals and [TODOS.txt](TODOS.txt) for the development order.
+Body discovery triggers a local response. Camp-wide alarms, reinforcements, additional missions and saved progress are planned. See [GOAL.md](GOAL.md) for the design goals and [TODOS.txt](TODOS.txt) for the development order.
 
 ## Display
 
@@ -84,13 +84,30 @@ blender --background --factory-startup --python tools/create_pistol.py
 
 To regenerate the motion library from `models/soldier.glb`, install NumPy and SciPy, run `python tools/create_guard_motion.py` from the repository root and rebuild. The self-test saves `guard-run.bmp`, `guard-sneak.bmp`, `guard-crawl.bmp`, `guard-aim.bmp` and `guard-fire.bmp` for visual review.
 
+## Compound assets
+
+The main gate and western opening lead into a yard with two lookout towers, a generator, freight, a covered pallet stack and a shipping container. The lab has closed louvers, a corrugated roof, a workbench, tanks, pipes and a control cabinet. Shutting down production switches off the interior lighting. The tower ladders and outdoor light fixtures are decorative.
+
+The game loads [compound.glb](models/compound.glb) with embedded textures. The [Blender source](models/compound.blend) keeps the assemblies separate for editing. On load, `Game::loadCompound` combines geometry by material and reads the `COL_` empties as collision boxes. The simpler procedural camp remains available if loading fails.
+
+To regenerate both files from the repository root, run the following command using Blender 5.3. Back up any manual edits first. Rebuild the game to copy the new export.
+
+```bat
+blender --background --factory-startup --python-exit-code 1 --python tools/create_compound.py
+```
+
+- Edit the generator in [tools/create_compound.py](tools/create_compound.py). Its coordinates are game metres in X, height, Z order. The flat yard is at height zero. Freight origins follow the terrain.
+- When editing the Blender file directly, move matching collision empties with their assemblies. Empty scales represent full dimensions. Export the entire scene as a Y-up GLB with materials and empties.
+- Keep the console and lab shell names intact. Changes to the lab footprint or light spacing also need matching updates in `Game::render`. The console interaction location is in `Game::createCamp`.
+- After `--self-test`, inspect `screenshots/compound-*.bmp` for the two gates, overview, generator, tower, freight and powered and unpowered lab views.
+
 ## Surface materials
 
 The forward renderer uses tangent-space normal maps and GGX specular highlights. It reconstructs the tangent frame from position and UV derivatives after skinning and wind deformation. Mirrored UVs preserve their handedness. Degenerate UVs fall back to the mesh normal. Authored glTF tangents are currently ignored.
 
 The GLB loader reads embedded images on `TEXCOORD_0`. It applies base color, normal scale, roughness, metallic and occlusion strength. Roughness uses green, metallic uses blue and occlusion uses red. Occlusion can share the metallic-roughness image or use a separate texture.
 
-The game derives palm and ceiba bark relief from the trunk textures. It generates normal and packed surface maps for terrain, trail stones, gravel, concrete, timber, steel and roofing. Trail stones are decorative and have no collision.
+The game derives palm and ceiba bark relief from the trunk textures. It generates normal and packed surface maps for terrain, trail stones and gravel. The compound GLB supplies weathered concrete, timber, metal, tarpaulin and roofing materials. Trail stones are decorative and have no collision.
 
 For a visual check after `--self-test`, compare `materials-wall.bmp` with `materials-flat.bmp`. Compare `materials-roof.bmp` against `materials-gloss.bmp` and `materials-dielectric.bmp` to see the effects of roughness and metallic response separately.
 

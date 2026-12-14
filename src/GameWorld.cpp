@@ -2,6 +2,9 @@
 // an enclosed production shed, and a reachable shutdown console.
 #include "Game.h"
 #include "GameTextures.h"
+#include "GameInternal.h"
+#include <map>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <string>
@@ -56,13 +59,78 @@ void appendTank(Geometry& mesh, float x, float y, float z, float radius, float h
 }
 }
 
-void Game::createCamp() {
-    enum Material { Gravel, Concrete, Timber, Steel, Roof, Olive, Amber, Dark, Count };
+// Blender assemblies are separate for editing. Bake transforms once and merge
+// by material so a fence post or a pipe does not cost another draw call.
+bool Game::loadCompound(float level) {
+    SkinnedModel model;
+    if (!loadSkinnedGlb("models\\compound.glb", model)) return false;
+    std::vector<GltfMat> globals;
+    poseAnimation(model, -1, 0, globals);
+    struct Batch : Geometry { const SkinnedMesh* source = nullptr; };
+    std::map<int, Batch> batches;
+    std::vector<WorldBox> collision;
+    auto elevation = [&](size_t i) {
+        // Only the two approach crates lie outside the flat yard.
+        const auto& name = model.nodes[i].name;
+        const auto& g = globals[i];
+        return name.starts_with("Freight_") || name.starts_with("COL_Freight_")
+             ? heightmap.heightAt(g[12], -g[14]) : level;
+    };
+    for (size_t i=0; i<model.nodes.size(); ++i) {
+        if (!model.nodes[i].name.starts_with("COL_")) continue;
+        // The generator exports box centres and full extents as empty nodes.
+        const auto& g = globals[i];
+        const float x = g[12], y = g[13]+elevation(i), z = -g[14];
+        const float w = (fabsf(g[0])+fabsf(g[4])+fabsf(g[8]))*.5f;
+        const float h = (fabsf(g[1])+fabsf(g[5])+fabsf(g[9]))*.5f;
+        const float d = (fabsf(g[2])+fabsf(g[6])+fabsf(g[10]))*.5f;
+        if (w <= 0 || h <= 0 || d <= 0) return false;
+        collision.push_back({{x-w,y-h,z-d},{x+w,y+h,z+d}});
+    }
+    if (collision.empty() || model.findNode("Console") < 0 || model.findNode("Lab_shell") < 0)
+        return false;
+    for (const auto& part : model.meshes) {
+        if (part.node < 0 || part.indices.empty() || part.vertices.empty()) return false;
+        const auto& g = globals[part.node];
+        XMMATRIX local = XMMatrixSet(g[0],g[1],g[2],g[3],g[4],g[5],g[6],g[7],
+                                    g[8],g[9],g[10],g[11],g[12],g[13],g[14],g[15]);
+        const XMMATRIX transform = local * XMMatrixScaling(1,1,-1) * XMMatrixTranslation(0,elevation(part.node),0);
+        const XMMATRIX normals = XMMatrixTranspose(XMMatrixInverse(nullptr, transform));
+        const bool luminous = part.materialName == "Luminous ivory" || part.materialName == "Indicator";
+        auto& batch = batches[part.materialIndex];
+        batch.source = &part;
+        const uint32_t first = static_cast<uint32_t>(batch.vertices.size());
+        for (const auto& v : part.vertices) {
+            Vertex out{};
+            XMStoreFloat3(&out.position, XMVector3TransformCoord(XMLoadFloat3(&v.position), transform));
+            if (!luminous)
+                XMStoreFloat3(&out.normal, XMVector3Normalize(XMVector3TransformNormal(XMLoadFloat3(&v.normal), normals)));
+            out.uv = v.uv;
+            batch.vertices.push_back(out);
+        }
+        for (auto index : part.indices) batch.indices.push_back(first + index);
+    }
+
+    ModelTextures textures(renderer, model);
+    for (const auto& [id,batch] : batches) {
+        Mesh mesh = createGeometry(renderer, batch.vertices, batch.indices);
+        const auto& name = batch.source->materialName;
+        const bool masked = name == "Diamond mesh" || name == "Worn lane paint";
+        mesh.material = textures.load(*batch.source, masked ? Renderer::MipMode::Cutout : Renderer::MipMode::Color);
+        meshes.push_back(std::move(mesh));
+    }
+    for (const auto& box : collision) world.addBox(box);
+    GameLogToFile(("Compound loaded: " + std::to_string(batches.size()) + " materials, " +
+                   std::to_string(collision.size()) + " collision boxes").c_str());
+    return true;
+}
+
+void Game::createFallbackCamp(float level) {
+    enum Material { Concrete, Timber, Steel, Roof, Olive, Amber, Dark, Count };
     std::array<Geometry, Count> geometry;
     // ABGR colors. Geometry carries real face normals for the existing sun.
-    const uint32_t colors[] = {0xFF52605Fu,0xFF859DADu,0xFF395570u,0xFF8A9997u,
+    const uint32_t colors[] = {0xFF859DADu,0xFF395570u,0xFF8A9997u,
                                0xFF555E59u,0xFF405747u,0xFF2286D5u,0xFF252D2Au};
-    const float level = heightmap.heightAt(0.0f,46.0f);
     auto box = [&](Material material, float x0,float y0,float z0,float x1,float y1,float z1,
                    bool solid = true) {
         WorldBox bounds = {{x0,level+y0,z0},{x1,level+y1,z1}};
@@ -83,8 +151,6 @@ void Game::createCamp() {
         appendTank(geometry[Dark],x,level+height*0.76f,z,radius+0.025f,0.08f);
     };
 
-    // A thin visible gravel pad has no collision: feet still use terrain.
-    box(Gravel,-20.0f,-0.025f,26.0f,20.0f,0.008f,66.0f,false);
     box(Concrete,-20,0,25.7f,-3,1.65f,26.3f);
     box(Concrete,3,0,25.7f,20,1.65f,26.3f);
     box(Concrete,-20,0,65.7f,20,1.65f,66.3f);
@@ -138,7 +204,7 @@ void Game::createCamp() {
         box(Concrete,1.2f+i*0.6f,1.0f,53.2f,1.65f+i*0.6f,1.22f,54.0f,false);
 
     using GameTextures::Surface;
-    const Surface finishes[] = {Surface::Gravel, Surface::Concrete, Surface::Timber,
+    const Surface finishes[] = {Surface::Concrete, Surface::Timber,
                                 Surface::Steel, Surface::Roof};
     for (size_t i = 0; i < geometry.size(); ++i) {
         Geometry& mesh = geometry[i];
@@ -148,6 +214,21 @@ void Game::createCamp() {
         if (i <= Roof) maps = GameTextures::surfaceMaps(finishes[i], color);
         meshes.push_back(createMesh(renderer, mesh.vertices, mesh.indices, color,
                                     Renderer::MipMode::Color, i <= Roof ? &maps : nullptr));
+    }
+}
+
+void Game::createCamp() {
+    const float level = heightmap.heightAt(0,46);
+    Geometry pad;
+    appendSolidBox(pad, {{-20,level-.025f,26},{20,level+.008f,66}});
+    auto color = TextureGen::generateSolid(256,0xFF52605Fu);
+    auto gravel = GameTextures::surfaceMaps(GameTextures::Surface::Gravel, color);
+    meshes.push_back(createMesh(renderer,pad.vertices,pad.indices,color,Renderer::MipMode::Color,&gravel));
+
+    compoundLoaded = loadCompound(level);
+    if (!compoundLoaded) {
+        GameLogToFile("Compound missing or incomplete, using fallback geometry");
+        createFallbackCamp(level);
     }
     // World labels use the same font atlas as mission feedback.
     Geometry labels;
@@ -167,8 +248,15 @@ void Game::createCamp() {
             x += size*0.76f;
         }
     };
-    label("LAB / 01",0.85f,3.05f,44.665f,0.52f);
-    label("POWER",7.12f,1.99f,52.865f,0.31f);
+    if (compoundLoaded) {
+        label("SECTOR  01",-1.92f,4.413f,25.64f,.51f);
+        for (float x : {-4.97f,4.97f}) label("ALTO",x-.52f,1.51f,25.30f,.34f);
+        label("LABORATORIO  /  01",5.44f,3.304f,44.54f,.38f);
+        label("POWER",7.48f,2.01f,52.85f,.27f);
+    } else {
+        label("LAB / 01",0.85f,3.05f,44.665f,0.52f);
+        label("POWER",7.12f,1.99f,52.865f,0.31f);
+    }
     meshes.push_back(createMesh(renderer, labels.vertices,labels.indices,TextureGen::generateFontAtlas(), Renderer::MipMode::None));
     shutdownPoint = {8.0f,level+1.45f,51.0f};
 }

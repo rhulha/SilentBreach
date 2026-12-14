@@ -30,6 +30,8 @@ struct SkinnedMesh {
     int node = -1;                  // source node — its global transform places unskinned meshes
     float alpha = 1, roughness = 1, metallic = 1, normalScale = 1, occlusionStrength = 1;
     int normalImage = -1, metallicRoughnessImage = -1, occlusionImage = -1;
+    int materialIndex = -1;
+    std::string materialName;
     int imageIndex = -1;            // base-color texture, index into SkinnedModel::images
 };
 

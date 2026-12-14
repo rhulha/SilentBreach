@@ -252,6 +252,14 @@ bool Game::runEncounterChecks(Window& window) {
           }), "only woody plants register trunks and every trunk blocks movement");
     const WorldPoint spawn{0, heightmap.heightAt(0, 0), 0};
     check(!world.findPath(spawn, shutdownPoint).empty(), "camp navigation connects the player approach to the shutdown console");
+    const float yardLevel = heightmap.heightAt(0,46);
+    check(!world.blocked(0,26,.45f,yardLevel,2.2f) && !world.blocked(-20,46,.45f,yardLevel,2.2f) &&
+          !world.findPath({-22,yardLevel,46}, shutdownPoint).empty(), "both gates remain open to the lab");
+    check(world.blocked(-6,64.4f,.3f,yardLevel,1.7f) && world.blocked(17.4f,35,.3f,yardLevel,1.7f) &&
+          world.blocked(-8,44,.3f,yardLevel,1.7f), "container, generator and stores have solid collision");
+    check(world.trace({8,yardLevel+1.6f,43},{8,yardLevel+1.6f,48}) >= 0.999f &&
+          world.trace({2,yardLevel+1.6f,43},{2,yardLevel+1.6f,48}) < 0.999f,
+          "open lab doorway and closed louvers match visual cover");
     bool routesReachable = true;
     for (const Enemy& guard : enemies)
         for (size_t i = 0; i < guard.patrol.size(); ++i)
@@ -517,8 +525,9 @@ bool Game::runEncounterChecks(Window& window) {
         return maps.normal && maps.metallicRoughness && m.material.surface.x > 0 &&
                maps.normal->GetDesc().MipLevels > 1 && maps.metallicRoughness->GetDesc().MipLevels > 1;
     };
-    check(meshes.size() >= 7 && std::all_of(meshes.begin(), meshes.begin()+7, mapped),
-          "terrain, rocks and five camp finishes have mipmapped normal and material maps");
+    check(compoundLoaded && meshes.size() >= 7 && mapped(meshes[0]) && mapped(meshes[1]) &&
+          std::count_if(meshes.begin()+2, meshes.end(), mapped) >= 10,
+          "authored compound, terrain and rocks load mipmapped normal and material maps");
     check(!vegetation[Palm].empty() && !vegetation[Ceiba].empty() &&
           mapped(vegetation[Palm].front()) && mapped(vegetation[Ceiba].front()),
           "both trunk types use bark relief");
@@ -535,8 +544,32 @@ bool Game::runEncounterChecks(Window& window) {
     showPerformance = true;
     capture("screenshots/vegetation-stats.bmp");
     showPerformance = false;
-    playerAt(0,32);
     notificationTime=0;
+    playerAt(-10,22,10);
+    aimAt({0,yardLevel+1.5f,43});
+    capture("screenshots/compound-overview.bmp");
+    playerAt(0,17);
+    aimAt({0,yardLevel+2.3f,26});
+    capture("screenshots/compound-gate.bmp");
+    playerAt(-24,46);
+    aimAt({-14,yardLevel+1.6f,46});
+    capture("screenshots/compound-west.bmp");
+    playerAt(10,38);
+    aimAt({17.4f,yardLevel+1.4f,35});
+    capture("screenshots/compound-generator.bmp");
+    playerAt(7,48);
+    aimAt({7,yardLevel+1.5f,54});
+    capture("screenshots/compound-lab.bmp");
+    productionDisabled = true;
+    capture("screenshots/compound-offline.bmp");
+    productionDisabled = false;
+    playerAt(-12,39);
+    aimAt({-17.5f,yardLevel+3.2f,30.3f});
+    capture("screenshots/compound-tower.bmp");
+    playerAt(-9,55);
+    aimAt({-6,yardLevel+1.4f,64.4f});
+    capture("screenshots/compound-freight.bmp");
+    playerAt(0,32);
     capture("screenshots/encounter-camp.bmp");
     recoilTime=recoilDuration*0.4f; flashTime=flashDuration;
     capture("screenshots/weapon-fire.bmp");
@@ -607,6 +640,9 @@ bool Game::runEncounterChecks(Window& window) {
         }
         return sum / 75;
     };
+    check(brightness("screenshots/compound-lab.bmp",0.51f,0.65f) >
+          brightness("screenshots/compound-offline.bmp",0.51f,0.65f)+8,
+          "production shutdown dims the lab floor under the ceiling fixtures");
     const int yard = brightness("screenshots/encounter-camp.bmp", 0.26f, 0.69f);
     const int shade = brightness("screenshots/encounter-camp.bmp", 0.51f, 0.69f);
     check(shade > 0 && yard > shade + 10, "lab casts a shadow on the courtyard");

@@ -338,6 +338,7 @@ cbuffer MatrixBuffer : register(b0) {
     float4x4 projection;
     float4x4 lightViewProjection;
     float4 sunDirection;
+    float4 roomMin, roomMax, fixtureGrid;
 };
 
 struct VS_OUTPUT {
@@ -518,6 +519,28 @@ float3 mappedNormal(VS_OUTPUT input, float3 n) {
     return normalize(t * m.x + b * m.y + n * max(0.001, m.z));
 }
 
+bool insideRoom(float3 p) {
+    return fixtureGrid.z > 0 && all(p >= roomMin.xyz) && all(p <= roomMax.xyz);
+}
+
+// Diffuse area-light approximation. Bound the work to the four surrounding
+// fixtures and clip illumination at the room walls to prevent outdoor leaks.
+float3 ceilingLight(float3 p, float3 n) {
+    [branch] if (!insideRoom(p) || roomMin.w <= 0) return 0;
+    float2 cell = floor((p.xz - fixtureGrid.xy) / fixtureGrid.zw);
+    float flux = 0.095;
+    [unroll] for (int i=0; i<4; ++i) {
+        float2 xz = fixtureGrid.xy + (cell + float2(i%2,i/2)) * fixtureGrid.zw;
+        if (all(xz >= roomMin.xz) && all(xz <= roomMax.xz)) {
+            float3 delta = float3(xz.x, roomMax.w, xz.y) - p;
+            float d2 = dot(delta,delta);
+            float facing = saturate(dot(n, delta) * rsqrt(max(d2, 0.01)));
+            flux += facing * saturate(1 - d2/35) / (1.4 + 0.30*d2);
+        }
+    }
+    return roomMin.w * flux * float3(0.94,1.0,0.96);
+}
+
 // GGX distribution, Smith visibility and Schlick Fresnel for the directional sun.
 float3 shadeSurface(VS_OUTPUT input, float3 n, float3 color) {
     if (surface.x != 0) n = mappedNormal(input, n);
@@ -542,7 +565,7 @@ float3 shadeSurface(VS_OUTPUT input, float3 n, float3 color) {
     float3 specular = distribution * visibility * fresnel;
     float3 diffuse = albedo * (1 - rm.y) * (1 - fresnel);
     float sun = nl * (sunDirection.w > 0 ? 1 : sunlight(input.lightPos.xyz));
-    float3 indirect = albedo * ambient * ambient * ao;
+    float3 indirect = albedo * (ambient * ambient + ceilingLight(input.worldPos,n)) * ao;
     return sqrt(indirect + SUN_COLOR * sun * (diffuse + specular));
 }
 
@@ -552,6 +575,8 @@ float4 main(VS_OUTPUT input) : SV_TARGET {
     float nlen = length(input.normal);
     if (nlen > 0.001 && dot(sunDirection.xyz,sunDirection.xyz) > 0)
         lit = shadeSurface(input, input.normal / nlen, color.rgb);
+    else if (insideRoom(input.worldPos))
+        lit *= lerp(0.22, 1, saturate(roomMin.w));
 
     // Distance fog for world geometry; the sky sits at 600m+ and is exempt
     // (it IS the backdrop the fog fades toward).
@@ -723,9 +748,11 @@ void Renderer::clear(float r, float g, float b, float a) {
 }
 
 void Renderer::updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
-                                    const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection) {
+                                    const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection,
+                                    const CeilingLights& lights) {
     ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection), XMMatrixTranspose(lightViewProjection)};
     XMStoreFloat4(&cb.sunDirection, sunDirection);
+    cb.lights = lights;
     updateDynamicBuffer(viewBuffers[WorldView].Get(), &cb, sizeof(cb));
 }
 

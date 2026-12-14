@@ -279,6 +279,8 @@ static bool readGlb(const std::string& relativePath, SkinnedModel& out) {
             }
 
             if (prim.material) {
+                sm.materialIndex = static_cast<int>(prim.material - data->materials);
+                if (prim.material->name) sm.materialName = prim.material->name;
                 auto image = [&](const cgltf_texture_view& view) {
                     if (view.texcoord != 0 || !view.texture || !view.texture->image) return -1;
                     return int(view.texture->image - data->images);

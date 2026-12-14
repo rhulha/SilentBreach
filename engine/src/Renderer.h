@@ -18,11 +18,20 @@ struct Vertex {
     XMFLOAT3 normal = {0.0f, 0.0f, 0.0f};
 };
 
+// Interior bounds and regular ceiling fixture grid, in world metres.
+// A zero cell size disables this light group (including HUD and view-space draws).
+struct CeilingLights {
+    XMFLOAT4 lower{}; // xyz room min, w brightness
+    XMFLOAT4 upper{}; // xyz room max, w light height
+    XMFLOAT4 grid{};  // first fixture xz, spacing xz
+};
+
 struct ConstantBuffer {
     XMMATRIX view;
     XMMATRIX projection;
     XMMATRIX lightViewProjection = XMMatrixIdentity();
     XMFLOAT4 sunDirection = {};
+    CeilingLights lights{};
 };
 
 // A descriptor does not hold a COM reference. Keep the resources with the
@@ -82,7 +91,8 @@ public:
 
     Material createMaterial(MaterialMaps maps);
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
-                              const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection);
+                              const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection,
+                              const CeilingLights& lights = {});
     void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
     void updateHudConstantBuffer(float scaleX, float scaleY);
     void captureCurrentFrame(const std::string& filename);

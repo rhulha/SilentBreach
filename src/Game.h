@@ -88,6 +88,9 @@ private:
     void createTrees();
     void createEnemies();
     void createCamp();
+    bool loadCompound(float level);
+    void createFallbackCamp(float level);
+    bool compoundLoaded = false;
     void resetEncounter();
     void resetEnemies();
     void updateEnemies(float dt);
