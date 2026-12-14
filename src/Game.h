@@ -1,5 +1,6 @@
 #pragma once
 #include "Renderer.h"
+#include "Level.h"
 #include "Camera.h"
 #include "Input.h"
 #include "ScreenCapture.h"
@@ -23,7 +24,7 @@ struct Tree {
 
 enum class GuardState { Patrol, Investigate, Combat, Search };
 enum class MissionState { Playing, Won, Dead };
-enum class SoundCue { GrassStep, GravelStep, EnemyShot, Takedown, Shutdown, Alert, Frog, Bird, MudStep, StoneStep, Siren, Rotor, Count };
+enum class SoundCue { GrassStep, GravelStep, EnemyShot, Takedown, Shutdown, Alert, Frog, Bird, MudStep, StoneStep, Siren, Rotor, Sniper, Count };
 
 struct Enemy {
     float x, z;    // world position on the terrain
@@ -34,6 +35,7 @@ struct Enemy {
     std::vector<GltfLocalPose> deathSourcePose; // pose at the moment of death
     bool deathPoseUploaded = false;
     float groundOffset = 0.0f;
+    bool lookout = false;
     int animIndex = -1;
     float animTime = 0.0f;
     std::vector<GltfLocalPose> transitionPose;
@@ -66,7 +68,8 @@ class Window;
 
 class Game {
 public:
-    Game(Renderer& renderer);
+    Game(Renderer& renderer, const std::filesystem::path& path = {});
+    bool previewLevel();
 
     void update(float dt, const Input& input);
     void render(bool allowVsync = true);
@@ -101,7 +104,7 @@ private:
     void emitNoise(WorldPoint position, float radius);
     void killEnemy(size_t index);
     void damagePlayer(int amount);
-    void firePistol();
+    void fireEquipped();
     void updateInteractions(float dt, bool interact, bool takedown);
     void updateMission();
     void createDetails();
@@ -114,7 +117,12 @@ private:
     bool extracting = false, alarmRaised = false, arrived = false;
     float alarmTime = 0, sirenTimer = 0, rotorTimer = 0;
     WorldPoint alarmReport{};
-    static constexpr int initialGuards = 6, reliefGuards = 2;
+    static constexpr int patrolGuards = 6, reliefGuards = 2;
+    int initialGuards = patrolGuards;
+    WorldPoint towerDeck{};
+    float guardFloor(const Enemy& guard) const {
+        return guard.lookout ? towerDeck.y : heightmap.heightAt(guard.x,guard.z);
+    }
     static constexpr float arrivalTime = 14;
     Mesh helicopter, rotor, beacon, marker, airborne, glove, sleeve, reachingHand;
     float stridePhase = 0, walkAmount = 0, breath = 0, landingDip = 0, consoleReach = 0;
@@ -136,6 +144,8 @@ private:
     Camera camera;
     ScreenCapture screenCapture;
     Audio audio;
+    Level levelData;
+    size_t campStart=0, campEnd=0;
     Heightmap heightmap;
     WorldCollision world;
     std::vector<Mesh> meshes;
@@ -211,8 +221,18 @@ private:
     float flashTime = 0.0f;
 
     int health = 100;
-    int magAmmo = 12;
-    int reserveAmmo = 48;
+    struct Loadout {
+        int loaded, reserve, capacity;
+        float interval, reloadSeconds;
+    };
+    static constexpr Loadout pistolStart{12,48,12,0.18f,1.1f};
+    static constexpr Loadout rifleStart{5,15,5,0.95f,1.9f};
+    Loadout equipped=pistolStart, stowed=rifleStart;
+    Mesh rifleModel;
+    bool rifleSelected=false;
+    void selectRifle(bool select);
+    void updateAim(float dt, bool held);
+    bool scoped() const { return rifleSelected && aimBlend > 0.6f; }
     float reloadTime = 0.0f;
 
     MissionState mission = MissionState::Playing;
@@ -237,11 +257,8 @@ private:
     const float eyeHeight = 1.7f;
     const float jumpSpeed = 6.0f;
     const float gravity = 18.0f;
-    const float fireRate = 0.18f;
     const float recoilDuration = 0.12f;
     const float flashDuration = 0.05f;
-    const int magSize = 12;
-    const float reloadDuration = 1.1f;
     static const int kHudMaxQuads = 2048;
 
     static const int kGrassMaxClumps = 7000; // visible instance capacity

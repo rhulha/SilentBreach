@@ -17,7 +17,10 @@ void Game::resetEncounter() {
     stridePhase = walkAmount = breath = landingDip = consoleReach = 0;
     mission = MissionState::Playing;
     paused = crouched = aiming = productionDisabled = canShutdown = false;
-    health = 100; magAmmo = magSize; reserveAmmo = 48;
+    health = 100;
+    equipped = pistolStart;
+    stowed = rifleStart;
+    rifleSelected = false;
     reloadTime = fireCooldown = recoilTime = flashTime = 0.0f;
     detection = shutdownProgress = damageFlash = hitMarker = takedownTime = 0.0f;
     footstepTime = aimBlend = verticalVelocity = 0.0f;
@@ -25,11 +28,29 @@ void Game::resetEncounter() {
     kills = headshots = silentKills = 0; takedownTarget = -1;
     previousFire = previousReload = previousJump = previousTakedown = false;
     previousPause = previousRestart = false;
-    camera.reset(XMVectorSet(0.0f, heightmap.heightAt(0,0)+eyeHeight, 0.0f, 1.0f));
+    auto start=levelData.spawn;
+    camera.reset(XMVectorSet(start.x, heightmap.heightAt(start.x,start.z)+eyeHeight, start.z, 1.0f));
     camera.setFov(XM_PIDIV2);
     resetEnemies();
     notification = "REACH THE LAB. ELIMINATE THE GUARDS. SHUT DOWN PRODUCTION.";
+    if(levelData.custom) notification=levelData.camp ? "CUSTOM LEVEL - REACH THE LAB" : "CUSTOM LEVEL - FREE ROAM";
     notificationTime = 9.0f;
+}
+
+void Game::selectRifle(bool select) {
+    if (select == rifleSelected || takedownTime > 0 || consoleReach > 0) return;
+    std::swap(equipped,stowed);
+    rifleSelected = select;
+    aiming = false;
+    reloadTime = aimBlend = recoilTime = flashTime = 0;
+    camera.setFov(XM_PIDIV2);
+}
+
+void Game::updateAim(float dt, bool held) {
+    aiming = held && reloadTime <= 0 && takedownTime <= 0 && consoleReach <= 0;
+    aimBlend += ((aiming ? 1.0f : 0.0f)-aimBlend)*fminf(1.0f,dt*12.0f);
+    const float zoomFov = rifleSelected ? 2*atanf(0.25f) : XM_PIDIV2-0.40f;
+    camera.setFov(XM_PIDIV2+(zoomFov-XM_PIDIV2)*aimBlend);
 }
 
 void Game::update(float dt, const Input& input) {
@@ -87,11 +108,11 @@ void Game::update(float dt, const Input& input) {
         wantedCrouch = true;
     crouched = wantedCrouch;
     currentEyeHeight += ((crouched ? 1.05f : eyeHeight)-currentEyeHeight)*fminf(1.0f,dt*12.0f);
-    aiming = input.isKeyPressed(VK_RBUTTON) && reloadTime <= 0 && takedownTime <= 0;
-    aimBlend += ((aiming ? 1.0f : 0.0f)-aimBlend)*fminf(1.0f,dt*12.0f);
-    camera.setFov(XM_PIDIV2-0.40f*aimBlend);
-    camera.rotate(-(float)input.getMouseDeltaY()*(aiming ? 0.65f : 1.0f),
-                  -(float)input.getMouseDeltaX()*(aiming ? 0.65f : 1.0f));
+    if (input.isKeyPressed('1')) selectRifle(false);
+    else if (input.isKeyPressed('2')) selectRifle(true);
+    updateAim(dt,input.isKeyPressed(VK_RBUTTON));
+    float sensitivity = 1 - aimBlend*(rifleSelected ? 0.75f : 0.35f);
+    camera.rotate(-input.getMouseDeltaY()*sensitivity,-input.getMouseDeltaX()*sensitivity);
     float forward = (input.isKeyPressed('W') ? 1.0f : 0.0f)-(input.isKeyPressed('S') ? 1.0f : 0.0f);
     float right = (input.isKeyPressed('D') ? 1.0f : 0.0f)-(input.isKeyPressed('A') ? 1.0f : 0.0f);
     if (takedownTime > 0) forward = right = 0;
@@ -153,25 +174,26 @@ void Game::update(float dt, const Input& input) {
     if (reloadTime > 0) {
         reloadTime = fmaxf(0,reloadTime-dt);
         if (reloadTime == 0) {
-            int take = (std::min)(magSize-magAmmo,reserveAmmo);
-            magAmmo += take; reserveAmmo -= take;
+            int take = (std::min)(equipped.capacity-equipped.loaded,equipped.reserve);
+            equipped.loaded += take; equipped.reserve -= take;
         }
     }
-    if (reloadPressed && reloadTime <= 0 && magAmmo < magSize && reserveAmmo > 0)
-        reloadTime = reloadDuration;
+    if (reloadPressed && reloadTime <= 0 && equipped.loaded < equipped.capacity && equipped.reserve > 0)
+        reloadTime = equipped.reloadSeconds;
     if (firePressed && fireCooldown <= 0 && reloadTime <= 0 && takedownTime <= 0) {
-        if (magAmmo > 0) firePistol();
-        else if (reserveAmmo > 0) reloadTime = reloadDuration;
+        if (equipped.loaded > 0) fireEquipped();
+        else if (equipped.reserve > 0) reloadTime = equipped.reloadSeconds;
     }
     updateInteractions(dt,input.isKeyPressed('E'),takedownPressed);
     updateEnemies(dt);
     updateMission();
 }
 
-void Game::firePistol() {
-    if (mission != MissionState::Playing || magAmmo <= 0) return;
-    magAmmo--; fireCooldown = fireRate; recoilTime = recoilDuration; flashTime = flashDuration;
-    audio.play();
+void Game::fireEquipped() {
+    if (mission != MissionState::Playing || equipped.loaded <= 0) return;
+    equipped.loaded--; fireCooldown = equipped.interval; recoilTime = recoilDuration; flashTime = flashDuration;
+    if (rifleSelected) audio.playCue(static_cast<int>(SoundCue::Sniper),0.58f);
+    else audio.play();
     WorldPoint origin = point(camera.getPosition()), dir = point(camera.getForward());
     constexpr float range = 120.0f;
     WorldPoint end{origin.x+dir.x*range,origin.y+dir.y*range,origin.z+dir.z*range};
@@ -180,7 +202,7 @@ void Game::firePistol() {
     for (size_t i=0; i<enemies.size(); ++i) {
         const Enemy& e = enemies[i];
         if (e.health <= 0) continue;
-        float y = heightmap.heightAt(e.x,e.z);
+        float y = guardFloor(e);
         float headT = CombatMath::sphere(origin,dir,e.worldPoint(e.head,y),0.24f);
         float bodyT = -1;
         if (e.lowWeight <= 0) {
@@ -206,7 +228,7 @@ void Game::firePistol() {
     if (target >= 0) {
         Enemy& e = enemies[target];
         hitMarker = head ? 0.35f : 0.18f;
-        int damage = head ? 100 : shotDamage;
+        int damage = head || rifleSelected ? 100 : shotDamage;
         if (e.health <= damage) {
             if (head) headshots++;
             killEnemy((size_t)target);
@@ -229,7 +251,7 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
         const Enemy& e = enemies[i];
         if (e.health <= 0 || e.state == GuardState::Combat || reloadTime > 0 || takedownTime > 0) continue;
         float dx=e.x-p.x,dz=e.z-p.z, dist=sqrtf(dx*dx+dz*dz);
-        float ey=heightmap.heightAt(e.x,e.z)+(e.lowWeight > 0 ? e.chest.y : 1.3f);
+        float ey=guardFloor(e)+(e.lowWeight > 0 ? e.chest.y : 1.3f);
         if (dist < nearest && fabsf(p.y-ey) < 1.2f && CombatMath::behind(e.x,e.z,e.yaw,p.x,p.z) &&
             (dx*facing.x+dz*facing.z)/(dist+0.001f) > 0.65f && world.trace(p,{e.x,ey,e.z}) >= 0.999f) {
             nearest=dist; takedownTarget=(int)i;
@@ -238,12 +260,12 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
     if (takedown && takedownTarget >= 0) {
         killEnemy((size_t)takedownTarget); silentKills++; takedownTime=0.65f;
         const Enemy& target = enemies[takedownTarget];
-        playAt(SoundCue::Takedown, {target.x, heightmap.heightAt(target.x,target.z)+1, target.z}, 1, 8);
+        playAt(SoundCue::Takedown, {target.x, guardFloor(target)+1, target.z}, 1, 8);
         emitNoise(p,2.0f); takedownTarget=-1;
         notification="SILENT TAKEDOWN"; notificationTime=1.8f;
     }
     float dx=p.x-shutdownPoint.x,dz=p.z-shutdownPoint.z;
-    canShutdown = !productionDisabled && onGround && dx*dx+dz*dz < 2.5f*2.5f &&
+    canShutdown = levelData.camp && !productionDisabled && onGround && dx*dx+dz*dz < 2.5f*2.5f &&
                   fabsf(p.y-shutdownPoint.y) < 2.0f && world.trace(p,shutdownPoint) >= 0.999f;
     if (canShutdown && interact && takedownTime <= 0 && reloadTime <= 0) {
         shutdownProgress = fminf(3.0f,shutdownProgress+dt);
@@ -261,7 +283,7 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
 void Game::updateMission() {
     if (mission != MissionState::Playing) return;
     if (health <= 0) { mission=MissionState::Dead; return; }
-    if (productionDisabled && !enemies.empty() &&
+    if (productionDisabled && (levelData.custom || !enemies.empty()) &&
         std::all_of(enemies.begin(),enemies.end(),[](const Enemy& e){return e.health<=0;})) {
         if (alarmRaised && !arrived) return;
         if (!extracting) {
@@ -270,6 +292,7 @@ void Game::updateMission() {
             notificationTime=6;
         }
         auto p = point(camera.getPosition());
+        p.x-=levelData.spawn.x; p.z-=levelData.spawn.z;
         if (!onGround || p.x*p.x+p.z*p.z > 9) return;
         mission=MissionState::Won; notification="EXTRACTED"; notificationTime=0;
         GameLogToFile("MISSION COMPLETE");

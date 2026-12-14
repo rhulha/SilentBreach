@@ -43,7 +43,25 @@ void Game::resetEnemies() {
     for (size_t i = 0; i < enemies.size(); ++i) {
         Enemy& guard = enemies[i];
         guard = Enemy{};
-        guard.patrol = routes[i % routes.size()];
+        guard.animIndex = enemyIdleAnim;
+        guard.animTime = static_cast<float>(i) * 0.37f;
+        guard.attackCooldown = 1.0f;
+        if (levelData.custom) {
+            auto p=levelData.soldiers[i];
+            guard.x=p.x; guard.z=p.z; guard.yaw=XM_PI;
+            guard.lastKnown=p;
+            guard.patrol={p};
+            continue;
+        }
+        if (i == patrolGuards) {
+            guard.lookout = true;
+            guard.x = towerDeck.x;
+            guard.z = towerDeck.z;
+            guard.yaw = 2.45f;
+            guard.lastKnown = towerDeck;
+            continue;
+        }
+        guard.patrol = routes[i];
         for (WorldPoint& point : guard.patrol)
             point.y = heightmap.heightAt(point.x, point.z);
         guard.x = guard.patrol.front().x;
@@ -51,9 +69,6 @@ void Game::resetEnemies() {
         guard.waypoint = 1;
         guard.yaw = std::atan2(guard.patrol[1].x - guard.x, guard.patrol[1].z - guard.z);
         guard.lastKnown = guard.patrol.front();
-        guard.animIndex = enemyIdleAnim;
-        guard.animTime = static_cast<float>(i) * 0.37f;
-        guard.attackCooldown = 1.0f;
     }
 }
 
@@ -64,7 +79,7 @@ void Game::emitNoise(WorldPoint position, float radius) {
         if (guard.health <= 0) continue;
         const float d2 = distanceSquared(guard.x, guard.z, position.x, position.z);
         if (d2 > radius * radius) continue;
-        const WorldPoint ear = guard.eyePosition(heightmap.heightAt(guard.x, guard.z));
+        const WorldPoint ear = guard.eyePosition(guardFloor(guard));
         // Walls reduce hearing distance; they do not make gunfire inaudible.
         const float heardRadius = world.trace(ear, position) >= 0.999f ? radius : radius * 0.55f;
         if (d2 > heardRadius * heardRadius) continue;
@@ -116,7 +131,7 @@ void Game::damagePlayer(int amount) {
 }
 
 void Game::raiseAlarm(WorldPoint report) {
-    if (alarmRaised || mission != MissionState::Playing) return;
+    if (levelData.custom || alarmRaised || mission != MissionState::Playing) return;
     alarmRaised = true;
     alarmReport = report;
     notification = "CAMP ALARM - REINFORCEMENTS INBOUND";
@@ -190,7 +205,7 @@ void Game::updateEnemies(float dt) {
         guard.repathTime -= dt;
         guard.attackCooldown = std::max(0.0f, guard.attackCooldown - dt);
 
-        const float ground = heightmap.heightAt(guard.x, guard.z);
+        const float ground = guardFloor(guard);
         const WorldPoint eye = guard.eyePosition(ground);
         const float dx = player.x - guard.x, dz = player.z - guard.z;
         const float distance = std::sqrt(dx * dx + dz * dz);
@@ -246,7 +261,7 @@ void Game::updateEnemies(float dt) {
                 const float bodyDistance = std::sqrt(bx * bx + bz * bz);
                 if (bodyDistance > 13.0f) continue;
                 if (bodyDistance > 1.0f && (std::sin(guard.yaw) * bx + std::cos(guard.yaw) * bz) / bodyDistance < 0.35f) continue;
-                const WorldPoint location{corpse.x, heightmap.heightAt(corpse.x, corpse.z) + 0.35f, corpse.z};
+                const WorldPoint location{corpse.x, guardFloor(corpse) + 0.35f, corpse.z};
                 if (world.trace(eye, location) < 0.999f) continue;
                 guard.seenBodies |= bit;
                 guard.lastKnown = location;
@@ -338,6 +353,16 @@ void Game::updateEnemies(float dt) {
         }
         }
 
+        // Ground navigation has no links to the raised platform.
+        if (guard.lookout) {
+            move = false;
+            if (guard.state == GuardState::Patrol) {
+                float angle = 2.45f + 0.92f*sinf(guard.stateTime*0.49f);
+                turnToward(guard,guard.x+sinf(angle),guard.z+cosf(angle),dt);
+            } else if (guard.state != GuardState::Combat) {
+                turnToward(guard,guard.lastKnown.x,guard.lastKnown.z,dt);
+            }
+        }
         const float oldX = guard.x, oldZ = guard.z;
         if (move && mission == MissionState::Playing) {
             if (guard.repathTime <= 0.0f) {
@@ -375,7 +400,7 @@ void Game::updateEnemies(float dt) {
         // Gentle separation keeps guards from occupying the same spot at a
         // doorway. The world sweep still prevents pushing them through walls.
         for (size_t j = 0; j < enemies.size(); ++j) {
-            if (j == i || enemies[j].health <= 0 || mission != MissionState::Playing) continue;
+            if (guard.lookout || enemies[j].lookout || j == i || enemies[j].health <= 0 || mission != MissionState::Playing) continue;
             const float sx = guard.x - enemies[j].x, sz = guard.z - enemies[j].z;
             const float d2 = sx * sx + sz * sz;
             if (d2 > 0.001f && d2 < 0.85f * 0.85f) {

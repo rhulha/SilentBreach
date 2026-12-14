@@ -130,6 +130,32 @@ void Game::drawHudText(float relativeAspect) {
         rect(x, y, width * std::clamp(fraction, 0.0f, 1.0f), 5.0f, color, detailDepth);
     };
     const bool finished = mission != MissionState::Playing;
+    const bool scope = scoped() && !paused && !finished;
+    if (scope) {
+        // A circular aperture in uniformly scaled HUD space. Fill to beyond
+        // all four corners, leaving the objective and ammo panels readable.
+        constexpr int edges=128;
+        float outer=std::hypot(640+padX,360+padY)+4;
+        for(int i=0;i<edges;++i) {
+            float a=XM_2PI*i/edges,b=XM_2PI*(i+1)/edges;
+            uint32_t first=uint32_t(panelVertices.size());
+            auto vertex=[&](float angle,float r) {
+                panelVertices.push_back({{cosf(angle)*r/640,sinf(angle)*r/360,0.006f},
+                    {(float(Ink)+0.5f)/float(ColorCount),0.5f}});
+            };
+            vertex(a,326); vertex(a,outer); vertex(b,outer); vertex(b,326);
+            panelIndices.insert(panelIndices.end(),{first,first+1,first+2,first,first+2,first+3});
+        }
+        for (float sign : {-1.f,1.f}) {
+            appendLine(panelVertices,panelIndices,640+sign*7,360,640+sign*326,360,1.6f,Ink,0.005f);
+            appendLine(panelVertices,panelIndices,640,360+sign*7,640,360+sign*326,1.6f,Ink,0.005f);
+            for (int i=1;i<=5;++i) {
+                rect(639+sign*i*38,355,2,10,Ink);
+                rect(635,359+sign*i*38,10,2,Ink);
+            }
+        }
+        rect(638,358,4,4,Red,0.0007f);
+    }
     const int guardCount = (int)enemies.size();
 
     if (paused || finished) {
@@ -149,7 +175,7 @@ void Game::drawHudText(float relativeAspect) {
             centered("GUARDS ELIMINATED " + std::to_string(kills) + "/" +
                      std::to_string(guardCount), 640, 351, 0.95f);
         } else {
-            centered(extracting ? "RETURN TO THE YELLOW EXTRACTION RING." :
+            centered(!levelData.camp ? "FREE ROAM" : extracting ? "RETURN TO THE YELLOW EXTRACTION RING." :
                      "CLEAR THE CAMP, DISABLE THE LAB AND RETURN.", 640, 310, 0.95f);
             centered(motionEnabled ? "[F6] CAMERA MOTION ON" : "[F6] CAMERA MOTION OFF", 640, 347, 0.85f);
         }
@@ -166,17 +192,17 @@ void Game::drawHudText(float relativeAspect) {
         if (extracting) text("RETURN TO EXTRACTION",44,37,1.05f);
         else if (alarmRaised && !arrived)
             text("ALARM  INBOUND " + std::to_string(int(ceilf(arrivalTime-alarmTime))) + "S",44,37,1.05f);
-        else text("OPERATION GREEN VEIL", 44, 37, 1.05f);
+        else text(levelData.custom ? "CUSTOM LEVEL" : "OPERATION GREEN VEIL", 44, 37, 1.05f);
         rect(47, 77, 7, 7, kills >= guardCount ? Green : Muted, detailDepth);
         text("GUARDS ELIMINATED " + std::to_string(kills) + "/" +
              std::to_string(guardCount), 65, 71, 0.9f);
         rect(47, 107, 7, 7, productionDisabled ? Green : Muted, detailDepth);
-        text(productionDisabled ? "PRODUCTION DISABLED" : "SHUT DOWN LAB PRODUCTION",
+        text(!levelData.camp ? "FREE ROAM" : productionDisabled ? "PRODUCTION DISABLED" : "SHUT DOWN LAB PRODUCTION",
              65, 101, 0.9f);
 
         XMVECTOR position = camera.getPosition(), forward = camera.getForward();
-        float dx = (extracting ? 0 : shutdownPoint.x) - XMVectorGetX(position);
-        float dz = (extracting ? 0 : shutdownPoint.z) - XMVectorGetZ(position);
+        float dx = (extracting ? levelData.spawn.x : shutdownPoint.x) - XMVectorGetX(position);
+        float dz = (extracting ? levelData.spawn.z : shutdownPoint.z) - XMVectorGetZ(position);
         int distance = (int)std::round(sqrtf(dx * dx + dz * dz));
         float heading = atan2f(XMVectorGetX(forward), XMVectorGetZ(forward));
         float degrees = heading * 180.0f / XM_PI;
@@ -195,7 +221,7 @@ void Game::drawHudText(float relativeAspect) {
         anchor = {0, -padY};
         rect(489, 26, 302, 68, Panel);
         centered(std::string(cardinal) + "  " + std::to_string(headingDegrees), 640, 36, 0.85f);
-        centered(bearingText + std::to_string(distance) + "M", 640, 66, 0.9f);
+        centered(levelData.camp ? bearingText + std::to_string(distance) + "M" : "FREE ROAM", 640, 66, 0.9f);
 
         bool searching = false, combat = false;
         for (const Enemy& enemy : enemies) {
@@ -223,24 +249,26 @@ void Game::drawHudText(float relativeAspect) {
 
         anchor = {padX, padY};
         rect(988, 616, 264, 78, Panel);
-        text(reloadTime > 0.0f ? "RELOADING" : "SUPPRESSED PISTOL", 1002, 626, 0.85f);
-        text(std::to_string(magAmmo) + " / " + std::to_string(reserveAmmo), 1003, 649, 1.55f);
+        text(reloadTime > 0.0f ? "RELOADING" : rifleSelected ? "SILENCED SNIPER" : "SUPPRESSED PISTOL", 1002, 626, 0.85f);
+        text(std::to_string(equipped.loaded) + " / " + std::to_string(equipped.reserve), 1003, 649, 1.55f);
         if (reloadTime > 0.0f)
-            progressBar(1007, 684, 225, 1.0f - reloadTime / reloadDuration, Amber);
-        else if (magAmmo == 0)
-            centered(reserveAmmo > 0 ? "[R] RELOAD" : "NO AMMO - USE TAKEDOWNS", 1120, 592, 0.8f);
+            progressBar(1007, 684, 225, 1.0f - reloadTime / equipped.reloadSeconds, Amber);
+        else if (equipped.loaded == 0)
+            centered(equipped.reserve > 0 ? "[R] RELOAD" : stowed.loaded+stowed.reserve>0 ? "SWITCH SLOT" : "NO AMMO", 1120, 592, 0.8f);
 
         anchor = {0, padY};
-        centered("WASD MOVE   CTRL CROUCH   RMB AIM   LMB FIRE", 630, 644, 0.73f);
-        centered("R RELOAD   F TAKEDOWN   E INTERACT   SPACE JUMP", 630, 666, 0.73f);
-        centered("P PAUSE   ESC EXIT", 630, 698, 0.63f);
+        if (!scope) {
+            centered("WASD MOVE   CTRL CROUCH   RMB AIM   LMB FIRE", 630, 644, 0.73f);
+            centered("R RELOAD   F TAKEDOWN   E INTERACT   SPACE JUMP", 630, 666, 0.73f);
+            centered("1 PISTOL   2 SNIPER   P PAUSE   ESC EXIT", 630, 698, 0.63f);
+        }
 
         anchor = {0, 0};
         // Aim marks contract when aiming; hit feedback sits outside their arms.
         float gap = aiming ? 3.0f : 6.0f;
         float length = aiming ? 3.0f : 6.0f;
         gap += recoilTime * 25.0f;
-        for (int pass = 0; pass < 2; ++pass) {
+        for (int pass = 0; !scope && pass < 2; ++pass) {
             float thickness = pass == 0 ? 4.0f : 2.0f;
             Color color = pass == 0 ? Ink : White;
             float depth = pass == 0 ? 0.0009f : 0.0008f;

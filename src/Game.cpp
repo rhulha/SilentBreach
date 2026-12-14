@@ -9,10 +9,15 @@
 #include <stdexcept>
 #include <cstring>
 
-Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
+Game::Game(Renderer& r, const std::filesystem::path& path) : renderer(r), levelData(path), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: start");
 
-    heightmap.flattenArea(0.0f, 46.0f, 25.0f, 25.0f);
+    if (levelData.custom) {
+        heightmap.loadGrayscale(levelData.heights);
+        initialGuards=static_cast<int>(levelData.soldiers.size());
+    }
+    auto shift=levelData.offset;
+    if(levelData.camp) heightmap.flattenArea(shift.x,46+shift.z,25,25);
     world.setTerrain(&heightmap);
     createTerrain();
     GameLogToFile("Game constructor: terrain created");
@@ -31,8 +36,28 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
         float y = heightmap.heightAt(t.x, t.z);
         world.addBox({{t.x - t.radius, y, t.z - t.radius}, {t.x + t.radius, y + t.height, t.z + t.radius}});
     }
-    createDetails();
-    createCamp();
+    if(!levelData.custom) createDetails();
+    campStart=meshes.size();
+    if(levelData.camp) createCamp();
+    campEnd=meshes.size();
+    if(levelData.custom) {
+        // Keep authored positions when possible. Snap markers inside solid props
+        // to the nearest free half-metre ring around the requested point.
+        auto resolve=[&](WorldPoint& p) {
+            for(int ring=0;ring<=60;++ring) for(int i=0;i<=ring*8;++i) {
+                float a=XM_2PI*i/(ring*8+1);
+                float x=p.x+0.5f*ring*cosf(a),z=p.z+0.5f*ring*sinf(a);
+                float y=heightmap.heightAt(x,z);
+                if(fabsf(x)<=116 && fabsf(z)<=116 && !world.blocked(x,z,0.46f,y,2.2f)) {
+                    p={x,y,z}; return;
+                }
+            }
+            throw std::runtime_error("No open ground near level marker");
+        };
+        resolve(levelData.spawn);
+        for(auto& soldier:levelData.soldiers) resolve(soldier);
+        createDetails();
+    }
     createEnemies();
     GameLogToFile("Game constructor: enemies created");
     createSky();
@@ -72,8 +97,10 @@ WindMotion Game::plantWind(size_t batch, size_t part) const {
 }
 
 void Game::drawStaticWorld(bool shadowPass) {
-    XMMATRIX identity = XMMatrixIdentity();
-    for (const Mesh& m : meshes) renderer.drawIndexed(m, identity);
+    const auto offset=levelData.offset;
+    const auto camp=XMMatrixTranslation(offset.x,0,offset.z);
+    for(size_t i=0;i<meshes.size();++i)
+        renderer.drawIndexed(meshes[i], i>=campStart && i<campEnd ? camp : XMMatrixIdentity());
 
     // Keep off-screen casters in the cached sun pass.
     BoundingFrustum frustum;
@@ -162,7 +189,7 @@ void Game::drawWindShadows() {
 void Game::drawEnemies() {
     for (size_t i = 0; i < enemies.size(); i++) {
         const Enemy& en = enemies[i];
-        float gy = heightmap.heightAt(en.x, en.z) + en.groundOffset;
+        float gy = guardFloor(en) + en.groundOffset;
         XMMATRIX model = XMMatrixRotationY(en.yaw) * XMMatrixTranslation(en.x, gy, en.z);
         if (en.health <= 0 && enemyDeathAnim < 0 && !en.proneDeath) {
             // Fallback for installations that only have the original soldier.
@@ -196,10 +223,11 @@ void Game::render(bool allowVsync) {
     const XMMATRIX lightProj = XMMatrixOrthographicLH(256, 144, 1, 320);
     CeilingLights lights;
     if (compoundLoaded) {
-        const float floor = heightmap.heightAt(0,46);
-        lights.lower = {0.1f, floor, 45.01f, productionDisabled ? 0.f : 1.f};
-        lights.upper = {15.9f, floor+3.51f, 58.95f, floor+3.1f};
-        lights.grid = {3,46,5,4};
+        auto d=levelData.offset;
+        const float floor = heightmap.heightAt(d.x,46+d.z);
+        lights.lower = {0.1f+d.x, floor, 45.01f+d.z, productionDisabled ? 0.f : 1.f};
+        lights.upper = {15.9f+d.x, floor+3.51f, 58.95f+d.z, floor+3.1f};
+        lights.grid = {3+d.x,46+d.z,5,4};
     }
     XMFLOAT4 weather;
     XMStoreFloat4(&weather, camera.getPosition());
@@ -249,7 +277,7 @@ void Game::render(bool allowVsync) {
     // Weapon renders in view space with a recoil kick and, while reloading, a
     // dip-down-and-back animation.
     float kick = recoilTime / recoilDuration;
-    float reloadPhase = reloadTime > 0.0f ? 1.0f - reloadTime / reloadDuration : 0.0f;
+    float reloadPhase = reloadTime > 0.0f ? 1.0f - reloadTime / equipped.reloadSeconds : 0.0f;
     float dip = sinf(reloadPhase * XM_PI);
     XMMATRIX recoil = XMMatrixRotationX(-0.22f * kick) *
                       XMMatrixTranslation(0.0f, 0.02f * kick, -0.12f * kick);
@@ -262,9 +290,14 @@ void Game::render(bool allowVsync) {
         0.04f * aimBlend);
     auto swing = XMMatrixTranslation(sway,bob,0);
     renderer.updateWeaponConstantBuffer(recoil * reload * aim * swing, proj);
-    for (const Mesh& part : weaponParts) renderer.drawIndexedWeapon(part);
-    if (flashTime > 0.0f) renderer.drawIndexedWeapon(flashMesh);
-    drawHands(reloadPhase);
+    if (!scoped()) {
+        if (rifleSelected) renderer.drawIndexedWeapon(rifleModel);
+        else {
+            for (const Mesh& part : weaponParts) renderer.drawIndexedWeapon(part);
+            if (flashTime > 0.0f) renderer.drawIndexedWeapon(flashMesh);
+        }
+        drawHands(reloadPhase);
+    }
 
     // HUD overlay (screen-space), drawn last so it sits on top of everything.
     // Uniform HUD scale fits the reference canvas, even on ultrawide displays.

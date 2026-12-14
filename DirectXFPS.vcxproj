@@ -115,6 +115,7 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\Game.h" />
+    <ClInclude Include="src\Level.h" />
     <ClInclude Include="src\CombatMath.h" />
     <ClInclude Include="src\GameInternal.h" />
     <ClInclude Include="src\GameTextures.h" />
@@ -134,6 +135,11 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
       <ShaderModel>5.0</ShaderModel>
     </FxCompile>
   </ItemGroup>
+  <Target Name="BuildLevelEditor" AfterTargets="Build"
+          Inputs="$(ProjectDir)editor\Editor.cs;$(ProjectDir)editor\Level.cs"
+          Outputs="$(OutDir)LevelEditor.exe">
+    <Exec Command="&quot;$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319\csc.exe&quot; /nologo /target:winexe /optimize+ /out:&quot;$(OutDir)LevelEditor.exe&quot; &quot;$(ProjectDir)editor\Editor.cs&quot; &quot;$(ProjectDir)editor\Level.cs&quot;" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

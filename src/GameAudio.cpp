@@ -33,6 +33,10 @@ void Game::createSounds() {
             mid += (noise - mid) * 0.18f;
             float value = 0;
             switch (cue) {
+            case SoundCue::Sniper:
+                value = (0.65f*mid + 0.48f*sinf(t*640-1100*t*t))*expf(-t*26)
+                      + 0.18f*(noise-mid)*expf(-fabsf(t-0.085f)*105);
+                break;
             case SoundCue::Siren:
                 phase += XM_2PI*(510+140*sinf(t*5))/rate;
                 value = 0.2f*sinf(phase)*sinf(XM_PI*t/duration);
@@ -102,11 +106,14 @@ void Game::playAt(SoundCue cue, WorldPoint source, float volume, float range, fl
 
 void Game::playStep(WorldPoint feet, bool player) {
     // Match the camp's gravel rectangle in createCamp().
-    const bool gravel = std::abs(feet.x) <= 20 && feet.z >= 26 && feet.z <= 66;
+    float x=feet.x-levelData.offset.x, z=feet.z-levelData.offset.z;
+    const bool gravel = levelData.camp && std::abs(x)<=20 && z>=26 && z<=66;
     auto trail = GameTextures::trailAt(feet.x,feet.z);
-    const bool lab = feet.x>0 && feet.x<16 && feet.z>45 && feet.z<59;
+    const bool lab = gravel && x>0 && x<16 && z>45 && z<59;
+    auto surface=levelData.custom ? levelData.at(feet.x,feet.z) : Level::Grass;
     const auto cue = lab ? SoundCue::StoneStep : gravel ? SoundCue::GravelStep :
-        std::max(trail.road,trail.footpath)>0.4f ? SoundCue::MudStep : SoundCue::GrassStep;
+        surface==Level::Stone ? SoundCue::StoneStep :
+        (levelData.custom ? surface!=Level::Grass : std::max(trail.road,trail.footpath)>0.4f) ? SoundCue::MudStep : SoundCue::GrassStep;
     const float pitch = 0.90f + soundRandom() * 0.20f;
     constexpr float stepGain = 0.2f; // -14 dB for all footsteps
     if (player) audio.playCue(static_cast<int>(cue), stepGain * (crouched ? 0.14f : 0.45f), 0, pitch);
@@ -120,7 +127,8 @@ void Game::updateSoundscape(float dt) {
     audio.setListener({p.x, p.y, p.z}, {f.x, f.y, f.z});
 
     // Ease between the open forest and the interior of the shed.
-    const bool indoors = p.x > 0 && p.x < 16 && p.z > 45 && p.z < 59 &&
+    float x=p.x-levelData.offset.x, z=p.z-levelData.offset.z;
+    const bool indoors = levelData.camp && x>0 && x<16 && z>45 && z<59 &&
                          p.y < heightmap.heightAt(p.x, p.z) + 3.5f;
     const float target = indoors ? 0.14f : 0.46f;
     ambienceLevel += (target - ambienceLevel) * (1 - std::exp(-dt * 3));

@@ -569,7 +569,16 @@ float3 shadeSurface(VS_OUTPUT input, float3 n, float3 color) {
     float2 rm = saturate(mrTex.Sample(mainSampler, input.uv).gb * surface.yz);
     float ao = 1;
     if (surface.w > 0) ao = lerp(1, occlusionTex.Sample(mainSampler, input.uv).r, surface.w);
-    [branch] if (surface.w < 0) {
+    [branch] if (surface.w == -2) {
+        float2 uv = input.worldPos.xz * float2(1,-1)/240 + 0.5;
+        float3 mask = occlusionTex.Sample(mainSampler,clamp(uv,0.002,0.998)).rgb;
+        float grain = 0.50 + color.g;
+        color = lerp(color,grain*float3(0.55,0.35,0.21),mask.r);
+        color = lerp(color,grain*float3(0.43,0.45,0.47),mask.b);
+        color = lerp(color,float3(0.11,0.44,0.65),mask.g);
+        rm.x = lerp(rm.x,0.21,mask.g);
+        n = normalize(lerp(n,float3(0,1,0),0.84*mask.g));
+    } else if (surface.w < 0) {
         float2 p = input.worldPos.xz;
         float2 uv = (p + float2(36,16))/72;
         float3 mask = occlusionTex.Sample(mainSampler, uv).rgb;

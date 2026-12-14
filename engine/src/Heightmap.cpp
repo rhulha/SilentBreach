@@ -1,5 +1,6 @@
 #include "Heightmap.h"
 #include <cmath>
+#include <stdexcept>
 #include <algorithm>
 #include <cstdint>
 
@@ -51,6 +52,13 @@ Heightmap::Heightmap(int cellCount, float worldSize, float amplitude)
             heights[(size_t)iz * (gridCells + 1) + ix] = (h - 0.5f) * 2.0f * amp;
         }
     }
+}
+
+void Heightmap::loadGrayscale(const std::vector<unsigned char>& pixels) {
+    if (pixels.size()!=heights.size()) throw std::invalid_argument("Heightmap dimensions");
+    int n=gridCells+1;
+    for(int z=0;z<n;++z) for(int x=0;x<n;++x)
+        heights[z*n+x]=(pixels[(gridCells-z)*n+x]/255.f*2-1)*amp;
 }
 
 float Heightmap::at(int ix, int iz) const {

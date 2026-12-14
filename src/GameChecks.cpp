@@ -41,6 +41,39 @@ bool Game::benchmarkVegetation() {
     return out.good() && plantStats.draws > 0;
 }
 
+bool Game::previewLevel() {
+    if(!levelData.custom || enemies.size()!=levelData.soldiers.size()) return false;
+    auto start=levelData.spawn;
+    if(XMVectorGetX(camera.getPosition())!=start.x || XMVectorGetZ(camera.getPosition())!=start.z)
+        return false;
+    for(size_t i=0;i<enemies.size();++i)
+        if(enemies[i].x!=levelData.soldiers[i].x || enemies[i].z!=levelData.soldiers[i].z) return false;
+    // Check north/south alignment at both terrain corners, outside the camp pad.
+    auto sampleHeight=[&](int row,int column) {
+        return (levelData.heights[row*129+column]/255.f*2-1)*12;
+    };
+    if(heightmap.at(0,128)!=sampleHeight(0,0) || heightmap.at(128,0)!=sampleHeight(128,128))
+        return false;
+    notificationTime=0;
+    screenCapture.requestCapture("screenshots/editor-spawn.bmp");
+    render(false);
+    camera.reset(XMVectorSet(0,122,-1,1));
+    camera.rotate(-1.555f/0.002f,0);
+    screenCapture.requestCapture("screenshots/editor-overview.bmp");
+    render(false);
+    if(levelData.camp) {
+        auto d=levelData.offset;
+        camera.reset(XMVectorSet(d.x,heightmap.heightAt(d.x,d.z+17)+1.7f,d.z+17,1));
+        screenCapture.requestCapture("screenshots/editor-camp.bmp");
+        render(false);
+        camera.reset(XMVectorSet(shutdownPoint.x,shutdownPoint.y+0.25f,shutdownPoint.z-1,1));
+        updateInteractions(1,true,false);
+        if(!canShutdown) return false;
+    }
+    resetEncounter();
+    return enemies.size()==levelData.soldiers.size();
+}
+
 bool Game::runEncounterChecks(Window& window) {
     std::ofstream log("DirectXFPS_checks.log", std::ios::trunc);
     int passed = 0, failed = 0;
@@ -121,8 +154,8 @@ bool Game::runEncounterChecks(Window& window) {
 
     resetEncounter();
     check(weaponModelLoaded && weaponParts.size() == 8, "Blender pistol loads all eight material parts without fallback");
-    check(enemies.size() == 6, "six guards loaded with independent skinning buffers");
-    if (enemies.size() != 6) {
+    check(enemies.size() == 7 && enemies.back().lookout, "six patrols and one tower sentry loaded");
+    if (enemies.size() != 7) {
         log << "Cannot run encounter checks without the soldier asset.\n";
         return false;
     }
@@ -290,8 +323,11 @@ bool Game::runEncounterChecks(Window& window) {
           std::all_of(enemies.begin(), enemies.end(), [](const Enemy& e) { return e.state == GuardState::Patrol; }),
           "spawn is safe: guards patrol without knowing the concealed player's location");
     bool patrolsMoved = true;
-    for (size_t i = 0; i < enemies.size(); ++i)
+    for (size_t i = 0; i < patrolGuards; ++i)
         patrolsMoved &= std::hypot(enemies[i].x - initial[i].x, enemies[i].z - initial[i].z) > 0.5f;
+    const auto& lookout = enemies.back();
+    check(lookout.x==towerDeck.x && lookout.z==towerDeck.z && guardFloor(lookout)>yardLevel+3 &&
+          lookout.yaw!=initial.back().yaw && lookout.path.empty(), "sentry scans from the elevated deck");
     check(patrolsMoved, "all six guards can move along their real camp patrol routes");
 
     isolate();
@@ -377,10 +413,10 @@ bool Game::runEncounterChecks(Window& window) {
     const float groundY = heightmap.heightAt(prone.x, prone.z);
     playerAt(prone.x,prone.z+5);
     aimAt({prone.x,groundY+1.98f,prone.z});
-    firePistol();
+    fireEquipped();
     check(prone.health == 100, "standing head volume is absent during the crawl");
     aimAt(prone.worldPoint(prone.head, groundY));
-    firePistol();
+    fireEquipped();
     check(prone.health == 0 && headshots == 1, "prone hit zone follows the animated head");
     check(enemies[0].proneDeath && enemies[0].animIndex == proneRestClip, "prone guard settles without rising");
 
@@ -411,8 +447,8 @@ bool Game::runEncounterChecks(Window& window) {
     enemies[0].x = 0; enemies[0].z = 40;
     playerAt(0, 35);
     aimAt({0, heightmap.heightAt(0, 40) + 1.98f, 40});
-    firePistol();
-    check(enemies[0].health == 0 && kills == 1 && headshots == 1 && magAmmo == 11,
+    fireEquipped();
+    check(enemies[0].health == 0 && kills == 1 && headshots == 1 && equipped.loaded == 11,
           "one suppressed headshot kills and consumes one round");
     killEnemy(0);
     check(kills == 1, "a dead guard cannot increment kill count twice");
@@ -420,11 +456,11 @@ bool Game::runEncounterChecks(Window& window) {
     enemies[0].x = 0; enemies[0].z = 40;
     playerAt(0, 35);
     aimAt({0, heightmap.heightAt(0, 40) + 1.2f, 40});
-    firePistol();
+    fireEquipped();
     const bool firstBodySurvives = enemies[0].health == 66;
-    firePistol();
+    fireEquipped();
     const bool secondBodySurvives = enemies[0].health == 32;
-    firePistol();
+    fireEquipped();
     check(firstBodySurvives && secondBodySurvives && enemies[0].health == 0 && kills == 1 && headshots == 0,
           "body hits require three rounds and preserve headshot accounting");
     isolate();
@@ -432,7 +468,7 @@ bool Game::runEncounterChecks(Window& window) {
     playerAt(0, 35);
     aimAt({0, heightmap.heightAt(0, 40) + 1.98f, 40});
     world.addBox({{-2, floor, 37}, {2, floor + 4, 38}});
-    firePistol();
+    fireEquipped();
     check(enemies[0].health == 100 && kills == 0, "world cover stops pistol hits before an enemy");
 
     isolate();
@@ -465,6 +501,11 @@ bool Game::runEncounterChecks(Window& window) {
     check(shutdownProgress == 0.0f, "taking damage interrupts the shutdown");
     for (int i = 0; i < 62; ++i) updateInteractions(0.05f, true, false);
     check(productionDisabled, "holding interact for three seconds disables production in the real lab");
+    updateInteractions(0.3f,false,false);
+    selectRifle(true);
+    updateAim(0.1f,true);
+    check(scoped(),"completed console interaction releases equipment controls");
+    selectRifle(false);
     updateMission();
     check(mission == MissionState::Playing, "disabled production alone does not win with guards alive");
     productionDisabled = false;
@@ -488,10 +529,10 @@ bool Game::runEncounterChecks(Window& window) {
         stationary &= enemies[i].x == atDeath[i].x && enemies[i].z == atDeath[i].z;
     check(health == 0 && mission == MissionState::Dead && shutdownProgress == 0.0f && stationary,
           "lethal damage ends the encounter and stops living guard decisions");
-    magAmmo = 0; reserveAmmo = 0; crouched = true; paused = true; productionDisabled = true;
-    kills = 6; headshots = 4; silentKills = 2;
+    equipped.loaded = 0; equipped.reserve = 0; crouched = true; paused = true; productionDisabled = true;
+    kills = initialGuards; headshots = 4; silentKills = 2;
     resetEncounter();
-    check(mission == MissionState::Playing && health == 100 && magAmmo == 12 && reserveAmmo == 48 &&
+    check(mission == MissionState::Playing && health == 100 && equipped.loaded == 12 && equipped.reserve == 48 &&
           !crouched && !paused && !productionDisabled && kills == 0 && headshots == 0 && silentKills == 0 &&
           std::all_of(enemies.begin(), enemies.end(), [](const Enemy& e) {
               return e.health == 100 && e.state == GuardState::Patrol && e.suspicion == 0.0f && e.seenBodies == 0;
@@ -580,6 +621,24 @@ bool Game::runEncounterChecks(Window& window) {
     playerAt(0,17);
     aimAt({0,yardLevel+2.3f,26});
     capture("screenshots/compound-gate.bmp");
+    selectRifle(true);
+    capture("screenshots/sniper.bmp");
+    aimAt({towerDeck.x,towerDeck.y+1.5f,towerDeck.z});
+    for (int i=0;i<20;++i) updateAim(0.05f,true);
+    capture("screenshots/tower-scope.bmp");
+    check(scoped() && equipped.loaded==5 && rifleModel.indexCount>0, "second slot loads and zooms");
+    fireEquipped();
+    check(enemies.back().health==0 && kills==1 && equipped.loaded==4,
+          "tower sentry uses platform height for gameplay and mission count");
+    selectRifle(false);
+    check(!scoped() && equipped.loaded==12 && equipped.reserve==48, "pistol ammo survives switching");
+    selectRifle(true);
+    check(equipped.loaded==4 && equipped.reserve==15, "rifle ammo survives switching");
+    resetEncounter();
+    check(!rifleSelected && stowed.loaded==5 && stowed.reserve==15 &&
+          enemies.back().lookout && enemies.back().health==100, "retry restores both slots and lookout");
+    notificationTime=0;
+    playerAt(0,17);
     aimAt({12, yardLevel+17, 47});
     capture("screenshots/clouds.bmp");
     playerAt(0,0);
@@ -632,7 +691,7 @@ bool Game::runEncounterChecks(Window& window) {
     capture("screenshots/encounter-camp.bmp");
     recoilTime=recoilDuration*0.4f; flashTime=flashDuration;
     capture("screenshots/weapon-fire.bmp");
-    recoilTime=flashTime=0; reloadTime=reloadDuration*0.5f;
+    recoilTime=flashTime=0; reloadTime=equipped.reloadSeconds*0.5f;
     capture("screenshots/weapon-reload.bmp");
     reloadTime=0;
     playerAt(8,50);
@@ -641,7 +700,7 @@ bool Game::runEncounterChecks(Window& window) {
     shutdownProgress=consoleReach=0;
     aiming=true; aimBlend=1; camera.setFov(XM_PIDIV2-0.40f);
     capture("screenshots/encounter-aim.bmp");
-    mission=MissionState::Won; kills=6; productionDisabled=true;
+    mission=MissionState::Won; kills=initialGuards; productionDisabled=true;
     capture("screenshots/encounter-success.bmp");
     mission=MissionState::Dead; health=0;
     capture("screenshots/encounter-death.bmp");

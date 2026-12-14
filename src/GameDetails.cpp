@@ -59,7 +59,9 @@ void Game::createDetails() {
     using TextureGen::hash2;
     for (int i=0;i<4200;++i) {
         float x=hash2(i,41)*72-40, z=hash2(i,42)*75-9;
-        if (fabsf(x)<21 && z>25) continue;
+        if(levelData.custom) {
+            if(levelData.at(x,z)!=Level::Grass || !levelData.clearOfObjects(x,z)) continue;
+        } else if (fabsf(x)<21 && z>25) continue;
         auto trail=GameTextures::trailAt(x,z);
         float a=hash2(i,43)*XM_2PI, dx=cosf(a), dz=sinf(a);
         float r=0.07f+hash2(i,44)*0.13f;
@@ -99,7 +101,7 @@ void Game::createDetails() {
             }
         }
     }
-    meshes.push_back(floor.mesh(renderer));
+    if(!floor.vertices.empty()) meshes.push_back(floor.mesh(renderer));
 
     // Two wing quads per butterfly and one quad per airborne seed.
     constexpr int quads=butterflies*2+seeds;
@@ -140,12 +142,44 @@ void Game::createDetails() {
     lamp.tube({0,0,0},{0,0.39f,0},0.23f,0.18f,Signal);
     for(auto& v:lamp.vertices) v.normal={};
     beacon=lamp.mesh(renderer);
+    auto ring=[&](float x,float z,float lift) {
+        return ground(x+levelData.spawn.x,z+levelData.spawn.z,lift);
+    };
     for(int i=0;i<32;++i) {
         float a=i*XM_2PI/32, b=a+0.15f;
-        zone.quad(ground(3*cosf(a),3*sinf(a),0.06f),ground(3*cosf(b),3*sinf(b),0.06f),
-                  ground(2.82f*cosf(b),2.82f*sinf(b),0.06f),ground(2.82f*cosf(a),2.82f*sinf(a),0.06f),Gold,{});
+        zone.quad(ring(3*cosf(a),3*sinf(a),0.06f),ring(3*cosf(b),3*sinf(b),0.06f),
+                  ring(2.82f*cosf(b),2.82f*sinf(b),0.06f),ring(2.82f*cosf(a),2.82f*sinf(a),0.06f),Gold,{});
     }
     marker=zone.mesh(renderer);
+
+    // Fictional first-person silhouette, authored in view space like the hands.
+    Detail rifle;
+    auto band=[&](float y,float nearZ,float farZ,float r,float end,int tint,int sides=12) {
+        rifle.tube({0.24f,y,nearZ},{0.24f,y,farZ},r,end,tint,sides);
+    };
+    band(-0.233f,0.22f,0.49f,0.046f,0.072f,Khaki,8);
+    band(-0.205f,0.36f,0.84f,0.059f,0.044f,Black,8);
+    band(-0.21f,0.46f,0.91f,0.061f,0.047f,Canvas,8);
+    for(int i=0;i<9;++i) {
+        float z=0.56f+0.036f*i;
+        band(-0.21f,z,z+0.014f,0.062f-0.001f*i,0.062f-0.001f*i,Khaki,8);
+    }
+    band(-0.2f,0.89f,1.21f,0.029f,0.025f,Metal);
+    band(-0.2f,1.13f,1.53f,0.049f,0.049f,Black,24);
+    for (float z:{1.15f,1.19f,1.47f}) band(-0.2f,z,z+0.017f,0.051f,0.051f,Rubber,24);
+    band(-0.105f,0.39f,0.75f,0.044f,0.044f,Metal,24);
+    for(float z:{0.48f,0.61f}) {
+        rifle.tube({0.24f,-0.21f,z},{0.24f,-0.11f,z},0.033f,0.039f,Black);
+        band(-0.105f,z-0.019f,z+0.019f,0.052f,0.052f,Black,24);
+    }
+    band(-0.105f,0.66f,0.82f,0.044f,0.077f,Black,24);
+    band(-0.105f,0.345f,0.46f,0.069f,0.048f,Rubber,32);
+    band(-0.105f,0.34f,0.38f,0.071f,0.071f,Black,32);
+    band(-0.105f,0.338f,0.34f,0.056f,0.056f,Metal,32);
+    band(-0.105f,0.336f,0.338f,0.052f,0.052f,Glass,32);
+    rifle.tube({0.24f,-0.09f,0.54f},{0.24f,-0.035f,0.54f},0.03f,0.03f,Black,16);
+    rifle.tube({0.24f,-0.048f,0.54f},{0.24f,-0.042f,0.54f},0.031f,0.031f,Gold,16);
+    rifleModel=rifle.mesh(renderer);
 
     // Wrist-local glove and cuff. Keep the sleeve separate so the other hand
     // can reach out independently during interactions.
@@ -189,6 +223,12 @@ void Game::drawHands(float phase) {
     float x=0.18f-0.245f*extension-0.13f*reload;
     float y=-0.295f+0.213f*extension+0.192f*reload+0.012f*tap;
     float z=0.393f+0.16f*extension+0.047f*tap+0.06f*reload;
+    if (rifleSelected) {
+        float support=(1-extension)*(1-reload);
+        x+=0.012f*support;
+        y+=0.01f*support;
+        z+=0.19f*support;
+    }
     auto left=XMMatrixRotationZ(-0.49f+0.71f*extension+0.62f*reload)*XMMatrixTranslation(x,y,z);
     auto forearm=XMMatrixRotationY(0.39f*extension)*left;
     renderer.drawIndexedWeapon(sleeve,forearm);

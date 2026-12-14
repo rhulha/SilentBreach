@@ -2,16 +2,31 @@
 
 A single-player forest stealth FPS in C++20 and DirectX 12 for Windows. The first encounter is **Operation Green Veil**: shut down a hidden production lab, clear the compound and return to the insertion point.
 
+## Level editor
+
+Open **LevelEditor.exe** beside the game in `bin/Release` or `bin/Debug`. The normal Visual Studio build also compiles the editor using the Windows .NET Framework C# compiler. The editor starts with an editable example. **New** starts a flat grass map.
+
+Both views cover the same 240 m square with north at the top.
+
+- On the left, **Lighten** raises terrain and **Darken** lowers it. The round brush fades toward its edge. Strength controls the height change per stroke. Right-click reverses the tool.
+- On the right, choose grass (green), road (brown), water (blue) or stone (grey). Drag to paint. Water is a walkable surface material. Trees and grass grow on green areas.
+- **Radius** and the mouse wheel change brush size in metres.
+- Choose **Soldier** and click or drag on the right map to place up to 30 soldiers. **Player spawn** moves the single start point. **Compound** moves or places one optional camp. Its outline shows the yard and lab. Erase or right-click with an instance tool to remove soldiers and compound centres. The spawn always stays on the map. Select **Floor** to resume surface painting.
+- **Undo** and **Redo** work per stroke (Ctrl+Z and Ctrl+Y). **Save** (Ctrl+S), **Save as** (Ctrl+Shift+S) and **Load** (Ctrl+O) use a single versioned `.sbl` file with a 129 x 129 grayscale height grid, a 256 x 256 surface grid and all placements.
+- **Play** launches a windowed game from a temporary copy, including unsaved edits. A map without a compound is free roam. Placing a compound enables the shutdown and return objectives. Only painted soldiers appear on custom maps. The original mission's tower sentry and helicopter event stay in the original mission.
+
+The game levels the compound foundation at runtime and moves markers inside solid scenery to nearby open ground. These adjustments leave the saved file unchanged. To open a saved level directly, run `DirectXFPS.exe --level "C:\Maps\Valley.sbl"` from the build directory. Run `.\editor\test.ps1 Release` after building to exercise mouse input, editing, file validation and the in-game previews.
+
 ## Play the encounter
 
-Follow the compass toward the lab. Approach through the front gate or the western opening, use crates and walls for cover, and watch guard patrols. Hold Ctrl to move quietly; approach a guard from behind and press F when the takedown prompt appears. Hold the right mouse button to aim the suppressed pistol. A headshot kills in one hit; body hits take three.
+Follow the compass toward the lab. Approach through the front gate or the western opening, use crates and walls for cover, and watch guard patrols. Hold Ctrl to move quietly; approach a guard from behind and press F when the takedown prompt appears. The player starts with a suppressed pistol and a silenced sniper rifle. The two slots track ammunition separately. Switching cancels an unfinished reload.
 
 Inside the lab, approach the marked POWER console and hold E for three seconds. Releasing E, leaving the console, or taking damage interrupts the shutdown. Complete the shutdown and clear all guards in either order. If a body is discovered, a siren sounds and the HUD shows a 14-second countdown. A helicopter delivers two more guards near the main gate once per mission. Once the area is clear, follow the EXIT bearing back to the yellow ring at insertion. Press Enter after success or death to retry.
 
 ## Current mission
 
 - **World.** A 240 x 240 m rainforest surrounds one compound with two entrances, cover, an enclosed lab and a power console. Tree trunks and solid structures block movement and sight. Leaves and grass provide visual cover only.
-- **Guards.** Six guards patrol independently, investigate sounds and bodies, warn nearby guards and search the player's last known position. Guards walk their routes, sneak toward sounds, run in pursuit and kneel to fire. After losing sight of the player, a moving guard briefly crawls before resuming a quiet search.
+- **Guards.** A seventh guard occupies the lookout beside the front gate and stays on the raised deck. Six guards patrol independently, investigate sounds and bodies, warn nearby guards and search the player's last known position. Guards walk their routes, sneak toward sounds, run in pursuit and kneel to fire. After losing sight of the player, a moving guard briefly crawls before resuming a quiet search.
 - **Stealth and objectives.** Crouching reduces noise and visibility. The HUD shows the lab or extraction bearing, objectives, ammunition, guard awareness and interaction prompts. You can pause, retry or finish the mission without reloading assets.
 - **Rendering.** Directional shadow maps cover the terrain, camp, vegetation and guards. Instanced plants use frustum culling and distance-based detail. Wind moves the grass, palm fronds and canopy leaves.
 - **Audio.** A looping [field recording from Chocó, Colombia](sounds/CREDITS.md) fades down inside the lab. Bird and frog calls, guard footsteps, alerts and gunfire use stereo panning and distance attenuation. Footsteps vary across grass, mud, gravel and lab flooring and become quieter when crouched.
@@ -35,7 +50,8 @@ The camera, HUD and screenshots follow the actual render size. VSync starts enab
 | W / A / S / D | Move |
 | Mouse | Look |
 | Hold Ctrl | Crouch / quiet movement |
-| Hold right mouse | Aim |
+| 1 / 2 | Select pistol / sniper rifle |
+| Hold right mouse | Aim or enter the 4x scope view |
 | Left mouse click | Fire one round |
 | R | Reload |
 | F | Silent takedown when prompted |

@@ -187,7 +187,7 @@ void Game::updateEnemySkinning() {
         if (en.health <= 0 && en.deathPoseUploaded) continue;
         poseEnemy(en, globals);
         en.groundOffset = 0.0f;
-        float ground = heightmap.heightAt(en.x, en.z);
+        float ground = guardFloor(en);
         float cy = cosf(en.yaw), sy = sinf(en.yaw);
 
         for (size_t mi = 0; mi < enemyModel.meshes.size(); mi++) {
@@ -210,7 +210,7 @@ void Game::updateEnemySkinning() {
                     float wx = en.x + lx * cy + lz * sy;
                     float wz = en.z - lx * sy + lz * cy;
                     en.groundOffset = fmaxf(en.groundOffset,
-                        heightmap.heightAt(wx, wz) - ground - ly);
+                        (en.lookout ? ground : heightmap.heightAt(wx, wz)) - ground - ly);
                 }
             }
             renderer.updateDynamicBuffer(enemyVertexBuffers[e][mi].Get(), verts.data(), verts.size() * sizeof(Vertex));

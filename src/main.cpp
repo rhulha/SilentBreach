@@ -5,15 +5,30 @@
 #include <chrono>
 #include <fstream>
 #include <string_view>
+#include <shellapi.h>
+#pragma comment(lib,"shell32.lib")
 
 std::ofstream g_debugLog("DirectXFPS_debug.log");
 
-int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    const std::string_view options(arguments);
-    const bool windowed = options.find("--windowed") != std::string_view::npos;
-    const bool benchmark = options.find("--benchmark-vegetation") != std::string_view::npos;
-    const bool selfTest = options.find("--self-test") != std::string_view::npos;
+    bool windowed=false, benchmark=false, selfTest=false;
+    int argc=0;
+    auto argv=CommandLineToArgvW(GetCommandLineW(),&argc);
+    std::filesystem::path level;
+    bool preview=false;
+    for(int i=1;i<argc;++i) {
+        std::wstring_view arg(argv[i]);
+        if(arg==L"--level" && i+1<argc) level=argv[++i];
+        else if(arg==L"--preview-level") preview=true;
+        else if(arg==L"--windowed") windowed=true;
+        else if(arg==L"--benchmark-vegetation") benchmark=true;
+        else if(arg==L"--self-test") selfTest=true;
+    }
+    LocalFree(argv);
+    if(preview && level.empty()) return 2;
+    if((benchmark || selfTest) && !level.empty()) return 2;
+    selfTest |= preview;
     try {
         g_debugLog << "Starting app..." << std::endl;
         OutputDebugStringA("Creating window...\n");
@@ -27,7 +42,8 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
         g_debugLog << "Renderer created" << std::endl;
 
         g_debugLog << "Creating game..." << std::endl;
-        Game game(renderer);
+        Game game(renderer,level);
+        if(preview) return game.previewLevel()?0:2;
         g_debugLog << "Game created" << std::endl;
         if (benchmark) return game.benchmarkVegetation() ? 0 : 2;
         if (selfTest) return game.runEncounterChecks(window) ? 0 : 2;

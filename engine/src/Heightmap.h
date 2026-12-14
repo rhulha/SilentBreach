@@ -11,6 +11,7 @@ public:
     int cells() const { return gridCells; }
     float worldSize() const { return world; }
 
+    void loadGrayscale(const std::vector<unsigned char>& pixels);
     float at(int ix, int iz) const;
     float heightAt(float worldX, float worldZ) const;
     void flattenArea(float centerX, float centerZ, float halfWidth, float halfDepth,

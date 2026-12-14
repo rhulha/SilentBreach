@@ -69,12 +69,14 @@ bool Game::loadCompound(float level) {
     struct Batch : Geometry { const SkinnedMesh* source = nullptr; };
     std::map<int, Batch> batches;
     std::vector<WorldBox> collision;
+    WorldPoint deck{};
+    bool foundDeck = false;
     auto elevation = [&](size_t i) {
         // Only the two approach crates lie outside the flat yard.
         const auto& name = model.nodes[i].name;
         const auto& g = globals[i];
         return name.starts_with("Freight_") || name.starts_with("COL_Freight_")
-             ? heightmap.heightAt(g[12], -g[14]) : level;
+             ? heightmap.heightAt(g[12]+levelData.offset.x, -g[14]+levelData.offset.z) : level;
     };
     for (size_t i=0; i<model.nodes.size(); ++i) {
         if (!model.nodes[i].name.starts_with("COL_")) continue;
@@ -86,6 +88,11 @@ bool Game::loadCompound(float level) {
         const float d = (fabsf(g[2])+fabsf(g[6])+fabsf(g[10]))*.5f;
         if (w <= 0 || h <= 0 || d <= 0) return false;
         collision.push_back({{x-w,y-h,z-d},{x+w,y+h,z+d}});
+        // Anchor the sentry to the broad deck collider, ignoring the posts.
+        if (model.nodes[i].name.starts_with("COL_Lookout_0") && w>1 && d>1) {
+            deck = {x,y+h,z};
+            foundDeck = true;
+        }
     }
     if (collision.empty() || model.findNode("Console") < 0 || model.findNode("Lab_shell") < 0)
         return false;
@@ -119,7 +126,15 @@ bool Game::loadCompound(float level) {
         mesh.material = textures.load(*batch.source, masked ? Renderer::MipMode::Cutout : Renderer::MipMode::Color);
         meshes.push_back(std::move(mesh));
     }
-    for (const auto& box : collision) world.addBox(box);
+    for (auto box : collision) {
+        box.min.x+=levelData.offset.x; box.max.x+=levelData.offset.x;
+        box.min.z+=levelData.offset.z; box.max.z+=levelData.offset.z;
+        world.addBox(box);
+    }
+    if (foundDeck && !levelData.custom) {
+        towerDeck=deck;
+        initialGuards=patrolGuards+1;
+    }
     GameLogToFile(("Compound loaded: " + std::to_string(batches.size()) + " materials, " +
                    std::to_string(collision.size()) + " collision boxes").c_str());
     return true;
@@ -135,10 +150,14 @@ void Game::createFallbackCamp(float level) {
                    bool solid = true) {
         WorldBox bounds = {{x0,level+y0,z0},{x1,level+y1,z1}};
         appendSolidBox(geometry[material],bounds);
-        if (solid) world.addBox(bounds);
+        if (solid) {
+            bounds.min.x+=levelData.offset.x; bounds.max.x+=levelData.offset.x;
+            bounds.min.z+=levelData.offset.z; bounds.max.z+=levelData.offset.z;
+            world.addBox(bounds);
+        }
     };
     auto crate = [&](float x,float z,float width,float depth,float height) {
-        const float floor = heightmap.heightAt(x,z) - level;
+        const float floor = heightmap.heightAt(x+levelData.offset.x,z+levelData.offset.z) - level;
         box(Timber,x-width*0.5f,floor,z-depth*0.5f,x+width*0.5f,floor+height,z+depth*0.5f);
         for (float sx : {-0.32f,0.32f})
             box(Dark,x+width*sx-0.04f,floor+0.015f,z-depth*0.5f-0.012f,
@@ -146,6 +165,7 @@ void Game::createFallbackCamp(float level) {
     };
     auto tank = [&](float x,float z,float radius,float height,Material material) {
         appendTank(geometry[material],x,level,z,radius,height);
+        x+=levelData.offset.x; z+=levelData.offset.z;
         world.addBox({{x-radius,level,z-radius},{x+radius,level+height,z+radius}});
         appendTank(geometry[Dark],x,level+height*0.23f,z,radius+0.025f,0.08f);
         appendTank(geometry[Dark],x,level+height*0.76f,z,radius+0.025f,0.08f);
@@ -218,7 +238,8 @@ void Game::createFallbackCamp(float level) {
 }
 
 void Game::createCamp() {
-    const float level = heightmap.heightAt(0,46);
+    auto d=levelData.offset;
+    const float level = heightmap.heightAt(d.x,46+d.z);
     Geometry pad;
     appendSolidBox(pad, {{-20,level-.025f,26},{20,level+.008f,66}});
     auto color = TextureGen::generateSolid(256,0xFF52605Fu);
@@ -258,5 +279,5 @@ void Game::createCamp() {
         label("POWER",7.12f,1.99f,52.865f,0.31f);
     }
     meshes.push_back(createMesh(renderer, labels.vertices,labels.indices,TextureGen::generateFontAtlas(), Renderer::MipMode::None));
-    shutdownPoint = {8.0f,level+1.45f,51.0f};
+    shutdownPoint = {8.0f+d.x,level+1.45f,51.0f+d.z};
 }

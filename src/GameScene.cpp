@@ -102,9 +102,11 @@ void Game::createTerrain() {
     };
     Mesh terrain = createGeometry(renderer, verts, idx);
     terrain.material = renderer.createMaterial({upload(earth), upload(maps.normal),
-                                                upload(maps.orm), upload(GameTextures::trailMask())});
-    terrain.material.surface.w = -1; // Terrain uses the occlusion slot as a blend mask.
+                                                upload(maps.orm), upload(levelData.custom?levelData.mask():GameTextures::trailMask())});
+    terrain.material.surface.w = levelData.custom ? -2.f : -1.f; // Terrain uses the occlusion slot as a blend mask.
     meshes.push_back(std::move(terrain));
+
+    if(levelData.custom) return;
 
     // Low, partly buried stones beside the trail. Keep these decorative clumps
     // out of the walking corridor and batch them into one static shadow caster.
@@ -176,10 +178,14 @@ void Game::createGrass() {
             const float x = (i + cellRand(i, j, 0)) * grassSpacing;
             const float z = (j + cellRand(i, j, 1)) * grassSpacing;
             if (fabsf(x) > limit || fabsf(z) > limit) continue;
-            if (fabsf(x) < 21.0f && z > 25.0f && z < 67.0f) continue;
-            auto trail = GameTextures::trailAt(x,z);
-            if (trail.road > 0.26f || trail.footpath > 0.35f) continue;
-            if (x > -27.0f && x < -19.0f && z > 44.0f && z < 48.0f) continue;
+            if(levelData.custom) {
+                if(levelData.at(x,z)!=Level::Grass || !levelData.clearOfObjects(x,z)) continue;
+            } else {
+                if (fabsf(x) < 21.0f && z > 25.0f && z < 67.0f) continue;
+                auto trail = GameTextures::trailAt(x,z);
+                if (trail.road > 0.26f || trail.footpath > 0.35f) continue;
+                if (x > -27.0f && x < -19.0f && z > 44.0f && z < 48.0f) continue;
+            }
             const float scale = 0.72f + cellRand(i, j, 2) * 0.55f;
             const float yaw = cellRand(i, j, 3) * XM_2PI;
             grassCells[(j + grassHalfGrid)*stride + i + grassHalfGrid] = {
@@ -337,7 +343,10 @@ void Game::createTrees() {
     auto place = [&](Plant kind, float x, float z, float scale, float yaw = -1.0f) {
         if (yaw < 0) yaw = random() * XM_2PI;
         auto trail = GameTextures::trailAt(x,z);
-        if (vegetation[kind].empty() || trail.footpath > 0 || trail.road > 0) return;
+        if (vegetation[kind].empty()) return;
+        if(levelData.custom) {
+            if(levelData.at(x,z)!=Level::Grass || !levelData.clearOfObjects(x,z)) return;
+        } else if (trail.footpath > 0 || trail.road > 0) return;
         // Keep the taller emergent crowns clear of the lab's sun corridor.
         if (kind == Ceiba && (fabsf(x)>32 || z<20) && TextureGen::hash2(int(x),int(z))>0.72f)
             scale*=1.28f;
@@ -356,14 +365,14 @@ void Game::createTrees() {
     };
 
     // A palm at the bend frames the entrance without closing the path.
-    place(Palm, -7.5f, 9.0f, 0.87f, 2.2f);
+    if (!levelData.custom) place(Palm, -7.5f, 9.0f, 0.87f, 2.2f);
 
     // Leave room for crowns at the compound, insertion and western path.
     for (int i = 0; i < 630; ++i) {
         const float x = (random()*2-1)*(half-9), z = (random()*2-1)*(half-9);
-        if (x*x + z*z < 81 || (fabsf(x) < 29 && z > 17 && z < 75) ||
+        if (!levelData.custom && (x*x + z*z < 81 || (fabsf(x) < 29 && z > 17 && z < 75) ||
             (fabsf(x) < 6 && z > -12 && z < 23) ||
-            (x > -30 && x < -22 && z > 8 && z < 50)) continue;
+            (x > -30 && x < -22 && z > 8 && z < 50))) continue;
         bool crowded = false;
         for (const Tree& tree : trees) {
             const float dx = tree.x-x, dz = tree.z-z;
@@ -382,13 +391,14 @@ void Game::createTrees() {
         const bool grove = random() < 0.48f;
         for (int j = 0; j < count; ++j) {
             const float x = cx + (random()*2-1)*3, z = cz + (random()*2-1)*3;
-            if (x*x+z*z < 16 || (fabsf(x) < 22 && z > 24 && z < 68) ||
+            if (!levelData.custom && (x*x+z*z < 16 || (fabsf(x) < 22 && z > 24 && z < 68) ||
                 (fabsf(x) < 3.8f && z > -7 && z < 27) ||
-                (x > -28 && x < -21 && z > 2 && z < 50)) continue;
+                (x > -28 && x < -21 && z > 2 && z < 50))) continue;
             place(grove && j%3 != 2 ? Heliconia : Fern, x, z, 0.60f + random()*0.68f);
         }
     }
 
+    if(levelData.custom) return;
     // Ferns follow the trail edges, with taller leaves set farther back.
     for (float side : {-1.0f, 1.0f}) {
         for (float z = 2.8f; z < 22; z += 1.3f + random()*1.9f) {
