@@ -124,6 +124,8 @@ bool Game::runEncounterChecks(Window& window) {
           enemyWalkAnim >= 0 && enemyIdleAnim >= 0 && enemyModel.findAnimation("Run") >= 0 &&
           enemyModel.findAnimation("TPose") >= 0,
           "Blender soldier retains locomotion clips and adds a complete Death clip");
+    check(runClip >= 0 && sneakClip >= 0 && crawlClip >= 0 && aimClip >= 0 &&
+          fireClip >= 0 && proneRestClip >= 0 && !bracePose.empty(), "all soldier action tracks bind by bone name");
     if (enemyDeathAnim >= 0) {
         auto samePose = [](const std::vector<GltfMat>& a, const std::vector<GltfMat>& b) {
             if (a.size() != b.size()) return false;
@@ -193,7 +195,7 @@ bool Game::runEncounterChecks(Window& window) {
                                       std::fabs(p.y - (positions[i].y - enemyMinY) * enemyScale) < 0.0001f &&
                                       std::fabs(p.z - (-positions[i].z - enemyCz) * enemyScale) < 0.0001f;
                 corpseTop = fmaxf(corpseTop, p.y);
-                minClearance = fminf(minClearance, p.y + ground + corpse.deathGroundOffset -
+                minClearance = fminf(minClearance, p.y + ground + corpse.groundOffset -
                     heightmap.heightAt(corpse.x + p.x, corpse.z + p.z));
             }
             D3D12_RANGE written{0, 0};
@@ -223,7 +225,7 @@ bool Game::runEncounterChecks(Window& window) {
                                                   hillside.z - x*sinf(hillside.yaw) + z*cosf(hillside.yaw));
                 lowestTerrain = fminf(lowestTerrain, terrain); highestTerrain = fmaxf(highestTerrain, terrain);
                 slopeClearance = fminf(slopeClearance, (p.y - enemyMinY) * enemyScale + ground +
-                                       hillside.deathGroundOffset - terrain);
+                                       hillside.groundOffset - terrain);
             }
         }
         check(highestTerrain - lowestTerrain > 0.05f && slopeClearance >= -0.001f && slopeClearance < 0.03f,
@@ -231,7 +233,7 @@ bool Game::runEncounterChecks(Window& window) {
         log << "Hillside height difference=" << highestTerrain-lowestTerrain << " clearance=" << slopeClearance << '\n';
         resetEncounter();
         check(std::all_of(enemies.begin(), enemies.end(), [](const Enemy& e) {
-                  return e.fallTime == 0 && !e.deathPoseUploaded && e.deathSourcePose.empty() && e.deathGroundOffset == 0;
+                  return e.fallTime == 0 && !e.deathPoseUploaded && e.deathSourcePose.empty() && e.groundOffset == 0;
               }), "retry clears corpse poses, clocks and terrain offsets");
     }
     // The animation checks use an isolated arena. Restore the actual camp and forest.
@@ -297,7 +299,9 @@ bool Game::runEncounterChecks(Window& window) {
     check(enemies[0].state == GuardState::Investigate && std::fabs(enemies[0].lastKnown.z - 43.0f) < 0.01f,
           "nearby ground-level footsteps create a remembered investigation location");
     playerAt(80, 80);
-    tick(30.0f);
+    tick(0.5f);
+    check(enemies[0].animIndex == sneakClip && enemies[0].z > 35, "investigation uses a moving sneak cycle");
+    tick(29.5f);
     check(enemies[0].state == GuardState::Patrol && std::fabs(enemies[0].lastKnown.z - 43.0f) < 0.01f,
           "unsuccessful investigation ends without following the hidden player's new position");
     isolate();
@@ -310,7 +314,12 @@ bool Game::runEncounterChecks(Window& window) {
     enemies[0].attackCooldown = 1.0f;
     tick(0.5f);
     check(health == 100, "combat includes an aim delay before the first shot");
-    tick(1.0f);
+    check(enemies[0].animIndex == aimClip && enemies[0].head.y < 1.6f,
+          "stationary guard kneels during the aim delay");
+    tick(0.6f);
+    check(enemies[0].animIndex == fireClip, "firing triggers the one-shot upper body reaction");
+    tick(0.4f);
+    check(enemies[0].animIndex == aimClip, "guard returns to aim after recovery");
     check(health < 100 && damageFlash > 0.0f, "visible combat target takes damage with hit feedback");
     const int coveredHealth = health;
     world.addBox({{-25, floor, 40}, {25, floor + 4, 41}});
@@ -323,6 +332,29 @@ bool Game::runEncounterChecks(Window& window) {
     tick(0.4f);
     check(enemies[0].lastKnown.x == remembered.x && enemies[0].lastKnown.z == remembered.z,
           "search uses the last seen position rather than live player tracking");
+
+    isolate();
+    playerAt(0, 60);
+    enemies[0].state = GuardState::Combat;
+    enemies[0].attackCooldown = 1.1f;
+    tick(0.4f);
+    check(enemies[0].animIndex == runClip && enemies[0].z > 36, "pursuit plays Run");
+    tick(0.55f);
+    check(enemies[0].animIndex == aimClip && health == 100, "pursuit stops to aim before firing");
+    playerAt(80,80);
+    tick(1.8f);
+    check(enemies[0].state == GuardState::Search && enemies[0].animIndex == crawlClip &&
+          enemies[0].head.y < 0.85f, "moving search starts with a low crawl");
+    const auto& prone = enemies[0];
+    const float groundY = heightmap.heightAt(prone.x, prone.z);
+    playerAt(prone.x,prone.z+5);
+    aimAt({prone.x,groundY+1.98f,prone.z});
+    firePistol();
+    check(prone.health == 100, "standing head volume is absent during the crawl");
+    aimAt(prone.worldPoint(prone.head, groundY));
+    firePistol();
+    check(prone.health == 0 && headshots == 1, "prone hit zone follows the animated head");
+    check(enemies[0].proneDeath && enemies[0].animIndex == proneRestClip, "prone guard settles without rising");
 
     isolate();
     enemies[1] = Enemy{};
@@ -526,6 +558,23 @@ bool Game::runEncounterChecks(Window& window) {
     playerAt(3.2f,38.5f,2.0f);
     aimAt({0,heightmap.heightAt(0,35)+0.85f,35});
     camera.setFov(0.85f);
+    if (aimClip >= 0 && crawlClip >= 0) {
+        Enemy& actor = enemies[0];
+        auto action = [&](int clip, float elapsed, float travelled, const char* filename) {
+            advanceGuardMotion(actor, clip, elapsed, travelled);
+            capture(filename);
+        };
+        action(runClip, 0.5f, 0.39f, "screenshots/guard-run.bmp");
+        action(sneakClip, 0.5f, 0.28f, "screenshots/guard-sneak.bmp");
+        action(crawlClip, 0.9f, 0.19f, "screenshots/guard-crawl.bmp");
+        check(actor.head.y < 0.85f, "crawling guard has a low head position");
+        action(aimClip, 0.9f, 0, "screenshots/guard-aim.bmp");
+        check(actor.head.y > 0.95f && actor.head.y < 1.6f, "crouched guard uses a lowered head position");
+        action(fireClip, 0.055f, 0, "screenshots/guard-fire.bmp");
+        actor = Enemy{};
+        actor.z = 35;
+        actor.animIndex = enemyIdleAnim;
+    }
     capture("screenshots/guard-death-standing.bmp");
     killEnemy(0);
     updateEnemyDeaths(0.375f);

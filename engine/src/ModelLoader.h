@@ -40,6 +40,7 @@ struct GltfImage {
 };
 
 struct GltfNode {
+    std::string name;
     DirectX::XMFLOAT3 translation = {0, 0, 0};
     DirectX::XMFLOAT4 rotation = {0, 0, 0, 1}; // quaternion xyzw
     DirectX::XMFLOAT3 scale = {1, 1, 1};
@@ -78,10 +79,14 @@ struct SkinnedModel {
     std::vector<GltfImage> images; // decoded material textures
     std::vector<int> roots;        // top-level scene nodes
 
+    int findNode(const std::string& name) const;
     int findAnimation(const std::string& name) const;
 };
 
 bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out);
+
+// Animation-only GLBs may order the same rig differently. Match tracks by node name.
+bool appendAnimationClips(const std::string& relativePath, SkinnedModel& target);
 
 struct GltfLocalPose {
     DirectX::XMFLOAT3 translation;

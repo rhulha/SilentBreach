@@ -169,8 +169,23 @@ void Game::firePistol() {
         const Enemy& e = enemies[i];
         if (e.health <= 0) continue;
         float y = heightmap.heightAt(e.x,e.z);
-        float headT = CombatMath::sphere(origin,dir,{e.x,y+1.98f,e.z},0.24f);
-        float bodyT = CombatMath::capsule(origin,dir,{e.x,y,e.z},0.45f,1.42f,0.34f);
+        float headT = CombatMath::sphere(origin,dir,e.worldPoint(e.head,y),0.24f);
+        float bodyT = -1;
+        if (e.lowWeight <= 0) {
+            bodyT = CombatMath::capsule(origin,dir,{e.x,y,e.z},0.45f,1.42f,0.34f);
+        } else {
+            // Trace the bent torso and legs instead of leaving a standing hit volume behind.
+            auto test = [&](XMFLOAT3 center, float radius) {
+                float t = CombatMath::sphere(origin,dir,e.worldPoint(center,y),radius);
+                if (t >= 0 && (bodyT < 0 || t < bodyT)) bodyT = t;
+            };
+            for (float f : {0.f, 0.5f, 1.f}) {
+                XMFLOAT3 p;
+                XMStoreFloat3(&p, XMVectorLerp(XMLoadFloat3(&e.hips),XMLoadFloat3(&e.chest),f));
+                test(p,0.29f);
+            }
+            for (const auto& leg : e.legs) test(leg,0.20f);
+        }
         bool isHead = headT >= 0 && (bodyT < 0 || headT < bodyT);
         float hit = isHead ? headT : bodyT;
         if (hit >= 0 && hit < nearest) { nearest=hit; target=(int)i; head=isHead; }
@@ -202,7 +217,7 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
         const Enemy& e = enemies[i];
         if (e.health <= 0 || e.state == GuardState::Combat || reloadTime > 0 || takedownTime > 0) continue;
         float dx=e.x-p.x,dz=e.z-p.z, dist=sqrtf(dx*dx+dz*dz);
-        float ey=heightmap.heightAt(e.x,e.z)+1.3f;
+        float ey=heightmap.heightAt(e.x,e.z)+(e.lowWeight > 0 ? e.chest.y : 1.3f);
         if (dist < nearest && fabsf(p.y-ey) < 1.2f && CombatMath::behind(e.x,e.z,e.yaw,p.x,p.z) &&
             (dx*facing.x+dz*facing.z)/(dist+0.001f) > 0.65f && world.trace(p,{e.x,ey,e.z}) >= 0.999f) {
             nearest=dist; takedownTarget=(int)i;

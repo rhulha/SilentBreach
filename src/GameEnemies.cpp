@@ -15,6 +15,25 @@ void Game::createEnemies() {
             return;
         }
     }
+    if (!appendAnimationClips("models\\guard_motion.glb", enemyModel))
+        GameLogToFile("Guard motion library unavailable, using built-in clips");
+    runClip = enemyModel.findAnimation("Run");
+    sneakClip = enemyModel.findAnimation("Sneak");
+    crawlClip = enemyModel.findAnimation("Crawl");
+    aimClip = enemyModel.findAnimation("CrouchAim");
+    fireClip = enemyModel.findAnimation("CrouchFire");
+    proneRestClip = enemyModel.findAnimation("ProneRest");
+    const int braceClip = enemyModel.findAnimation("Brace");
+    if (braceClip >= 0) sampleAnimation(enemyModel, braceClip, 0, bracePose);
+    headNode = enemyModel.findNode("mixamorig:Head");
+    chestNode = enemyModel.findNode("mixamorig:Spine2");
+    hipNode = enemyModel.findNode("mixamorig:Hips");
+    handNode = enemyModel.findNode("mixamorig:RightHand");
+    legNodes = {enemyModel.findNode("mixamorig:LeftLeg"), enemyModel.findNode("mixamorig:LeftFoot"),
+                enemyModel.findNode("mixamorig:RightLeg"), enemyModel.findNode("mixamorig:RightFoot")};
+    if (headNode < 0 || chestNode < 0 || hipNode < 0 || handNode < 0 ||
+        std::any_of(legNodes.begin(),legNodes.end(),[](int n){ return n < 0; }))
+        sneakClip = crawlClip = aimClip = fireClip = proneRestClip = -1;
     enemyWalkAnim = enemyModel.findAnimation("Walk");
     enemyIdleAnim = enemyModel.findAnimation("Idle");
     enemyDeathAnim = enemyModel.findAnimation("Death");
@@ -77,15 +96,81 @@ void Game::updateEnemyDeaths(float dt) {
     }
 }
 
-void Game::poseEnemy(const Enemy& enemy, std::vector<GltfMat>& globals) const {
-    if (enemy.health > 0 || enemyDeathAnim < 0) {
-        poseAnimation(enemyModel, enemy.animIndex, enemy.animTime, globals);
+namespace {
+float smoothTransition(float elapsed, float duration) {
+    const float t = duration > 0 ? std::clamp(elapsed / duration, 0.f, 1.f) : 1.f;
+    return t*t*(3-2*t);
+}
+}
+
+void Game::sampleGuardMotion(const Enemy& guard, std::vector<GltfLocalPose>& pose) const {
+    sampleAnimation(enemyModel, guard.animIndex, guard.animTime, pose, guard.animIndex != fireClip);
+    if (!guard.transitionPose.empty()) {
+        const float t = smoothTransition(guard.blendTime, guard.blendDuration);
+        blendAnimationPose(guard.transitionPose, pose, t);
+        // Keep hands and knees under the body as it lowers or rises.
+        if (guard.braceTransition) blendAnimationPose(bracePose, pose, (2*t-1)*(2*t-1));
+    }
+}
+
+void Game::advanceGuardMotion(Enemy& guard, int clip, float dt, float distance) {
+    if (clip < 0) clip = distance > 0 ? enemyWalkAnim : enemyIdleAnim;
+    if (clip != guard.animIndex) {
+        // Snapshot the blended pose, including when a second transition interrupts the first.
+        std::vector<GltfLocalPose> source;
+        sampleGuardMotion(guard, source);
+        guard.transitionPose = std::move(source);
+        guard.startLowWeight = guard.lowWeight;
+        guard.blendTime = 0;
+        guard.braceTransition = crawlClip >= 0 && (clip == crawlClip || guard.animIndex == crawlClip);
+        guard.blendDuration = guard.braceTransition ? 0.82f :
+                              clip == fireClip ? 0.055f : clip == aimClip ? 0.32f : 0.22f;
+        guard.animIndex = clip;
+        guard.animTime = 0;
+    }
+    guard.blendTime += dt;
+    if (guard.blendTime >= guard.blendDuration) guard.transitionPose.clear();
+    // Distance-driven cycles pause against obstacles. The stride is a full
+    // left/right cycle in world metres, independent of the authored frame rate.
+    const float stride = clip == crawlClip ? 0.78f : clip == sneakClip ? 1.12f :
+                         clip == runClip ? 2.15f : clip == enemyWalkAnim ? 1.70f : 0;
+    if (stride > 0 && clip >= 0)
+        guard.animTime += distance * enemyModel.animations[clip].duration / stride;
+    else guard.animTime += dt;
+
+    const bool low = clip >= 0 && (clip == sneakClip || clip == crawlClip || clip == aimClip || clip == fireClip);
+    float t = smoothTransition(guard.blendTime, guard.blendDuration);
+    guard.lowWeight = guard.startLowWeight*(1-t) + (low ? t : 0);
+    if (!guard.lowWeight) {
+        guard.head = {0,1.98f,0};
         return;
     }
+
+    // Sample the joints in simulation time so hit tests also work at low render rates.
+    std::vector<GltfMat> globals;
+    poseEnemy(guard, globals);
+    auto joint = [&](int node) {
+        const auto& g = globals[node];
+        return XMFLOAT3{(g[12]-enemyCx)*enemyScale, (g[13]-enemyMinY)*enemyScale,
+                        (-g[14]-enemyCz)*enemyScale};
+    };
+    guard.head = joint(headNode);
+    guard.head.y += 0.115f;
+    guard.chest = joint(chestNode);
+    guard.hips = joint(hipNode);
+    guard.hand = joint(handNode);
+    for (size_t i=0; i<legNodes.size(); ++i) guard.legs[i] = joint(legNodes[i]);
+}
+
+void Game::poseEnemy(const Enemy& enemy, std::vector<GltfMat>& globals) const {
     std::vector<GltfLocalPose> pose;
-    sampleAnimation(enemyModel, enemyDeathAnim, enemy.fallTime, pose, false);
-    float blend = fminf(1.0f, enemy.fallTime / enemyDeathBlendDuration);
-    blendAnimationPose(enemy.deathSourcePose, pose, blend * blend * (3.0f - 2.0f * blend));
+    if (enemy.health > 0 || (enemyDeathAnim < 0 && !enemy.proneDeath)) {
+        sampleGuardMotion(enemy, pose);
+    } else {
+        sampleAnimation(enemyModel, enemy.animIndex, enemy.deathStart + enemy.fallTime, pose, false);
+        blendAnimationPose(enemy.deathSourcePose, pose, smoothTransition(enemy.fallTime,
+                           enemy.deathStart > 0 ? 0.38f : enemyDeathBlendDuration));
+    }
     buildPoseGlobals(enemyModel, pose, globals);
 }
 
@@ -101,7 +186,7 @@ void Game::updateEnemySkinning() {
         Enemy& en = enemies[e];
         if (en.health <= 0 && en.deathPoseUploaded) continue;
         poseEnemy(en, globals);
-        en.deathGroundOffset = 0.0f;
+        en.groundOffset = 0.0f;
         float ground = heightmap.heightAt(en.x, en.z);
         float cy = cosf(en.yaw), sy = sinf(en.yaw);
 
@@ -119,12 +204,12 @@ void Game::updateEnemySkinning() {
                 float lz = (-pos[i].z - enemyCz) * enemyScale;
                 verts[i] = {XMFLOAT3(lx, ly, lz), sm.vertices[i].uv,
                             XMFLOAT3(nrm[i].x, nrm[i].y, -nrm[i].z)};
-                if (en.health <= 0 && enemyDeathAnim >= 0) {
+                if (en.lowWeight > 0 || (en.health <= 0 && enemyDeathAnim >= 0)) {
                     // Support the animated body on uneven terrain. The offset
                     // is applied once by its world matrix, across every part.
                     float wx = en.x + lx * cy + lz * sy;
                     float wz = en.z - lx * sy + lz * cy;
-                    en.deathGroundOffset = fmaxf(en.deathGroundOffset,
+                    en.groundOffset = fmaxf(en.groundOffset,
                         heightmap.heightAt(wx, wz) - ground - ly);
                 }
             }

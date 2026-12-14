@@ -142,7 +142,13 @@ int SkinnedModel::findAnimation(const std::string& name) const {
     return -1;
 }
 
-bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
+int SkinnedModel::findNode(const std::string& name) const {
+    for (size_t i = 0; i < nodes.size(); ++i)
+        if (nodes[i].name == name) return static_cast<int>(i);
+    return -1;
+}
+
+static bool readGlb(const std::string& relativePath, SkinnedModel& out) {
     std::string full = resolveFromExe(relativePath);
     cgltf_options options = {};
     cgltf_data* data = nullptr;
@@ -158,6 +164,7 @@ bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
     for (cgltf_size i = 0; i < data->nodes_count; i++) {
         const cgltf_node& n = data->nodes[i];
         GltfNode& gn = out.nodes[i];
+        if (n.name) gn.name = n.name;
         if (n.has_matrix) {
             Mat4 m;
             for (int k = 0; k < 16; k++) m[k] = n.matrix[k];
@@ -293,7 +300,25 @@ bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
     }
 
     cgltf_free(data);
-    return !out.meshes.empty();
+    return true;
+}
+
+bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
+    return readGlb(relativePath, out) && !out.meshes.empty();
+}
+
+bool appendAnimationClips(const std::string& path, SkinnedModel& target) {
+    SkinnedModel source;
+    if (!readGlb(path, source) || source.animations.empty()) return false;
+    for (auto& clip : source.animations) {
+        for (auto& channel : clip.channels) {
+            const auto& name = source.nodes[channel.node].name;
+            channel.node = target.findNode(name);
+            if (name.empty() || channel.node < 0) return false;
+        }
+    }
+    for (auto& clip : source.animations) target.animations.push_back(std::move(clip));
+    return true;
 }
 
 void sampleAnimation(const SkinnedModel& model, int animIndex, float time,

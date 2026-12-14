@@ -33,9 +33,26 @@ struct Enemy {
     float fallTime = 0.0f; // non-looping death clock
     std::vector<GltfLocalPose> deathSourcePose; // pose at the moment of death
     bool deathPoseUploaded = false;
-    float deathGroundOffset = 0.0f;
-    int animIndex = -1;    // clip this enemy is playing (walk/idle/death)
-    float animTime = 0.0f; // its own clock, so instances don't move in lockstep
+    float groundOffset = 0.0f;
+    int animIndex = -1;
+    float animTime = 0.0f;
+    std::vector<GltfLocalPose> transitionPose;
+    float blendTime = 0, blendDuration = 0;
+    bool proneDeath = false, braceTransition = false;
+    float deathStart = 0;
+    // Local collision anchors follow low stances even between rendered frames.
+    XMFLOAT3 head{0,1.98f,0}, chest{0,1.42f,0}, hips{0,1.1f,0}, hand{};
+    std::array<XMFLOAT3,4> legs{};
+    float lowWeight = 0, startLowWeight = 0;
+    WorldPoint worldPoint(XMFLOAT3 local, float ground) const {
+        const float c = cosf(yaw), s = sinf(yaw);
+        return {x + local.x*c + local.z*s, ground + local.y + groundOffset, z - local.x*s + local.z*c};
+    }
+    WorldPoint eyePosition(float ground) const {
+        auto eye = worldPoint(head, ground);
+        eye.y -= 0.13f - 0.09f*lowWeight;
+        return eye;
+    }
     GuardState state = GuardState::Patrol;
     float suspicion = 0.0f, stateTime = 0.0f, attackCooldown = 0.0f;
     float lostSightTime = 0.0f, repathTime = 0.0f, patrolWait = 0.0f;
@@ -75,6 +92,8 @@ private:
     void resetEnemies();
     void updateEnemies(float dt);
     void updateEnemyDeaths(float dt);
+    void advanceGuardMotion(Enemy& guard, int clip, float dt, float distance);
+    void sampleGuardMotion(const Enemy& guard, std::vector<GltfLocalPose>& pose) const;
     void poseEnemy(const Enemy& enemy, std::vector<GltfMat>& globals) const;
     void emitNoise(WorldPoint position, float radius);
     void killEnemy(size_t index);
@@ -144,6 +163,11 @@ private:
     int enemyWalkAnim = -1;
     int enemyIdleAnim = -1;
     int enemyDeathAnim = -1;
+    int runClip = -1, sneakClip = -1, crawlClip = -1;
+    int aimClip = -1, fireClip = -1, proneRestClip = -1;
+    std::array<int,4> legNodes{};
+    std::vector<GltfLocalPose> bracePose;
+    int headNode = -1, chestNode = -1, hipNode = -1, handNode = -1;
     float enemyScale = 1.0f, enemyCx = 0.0f, enemyCz = 0.0f, enemyMinY = 0.0f;
     const float enemySpeed = 3.0f;
     const float enemyStopDistance = 2.5f;

@@ -11,7 +11,7 @@ Inside the lab, approach the marked POWER console and hold E for three seconds. 
 ## Current mission
 
 - **World.** A 240 x 240 m rainforest surrounds one compound with two entrances, cover, an enclosed lab and a power console. Tree trunks and solid structures block movement and sight. Leaves and grass provide visual cover only.
-- **Guards.** Six guards patrol independently, investigate sounds and bodies, warn nearby guards and search the player's last known position. Each guard has an independent pose. The animated soldier model blends from the current pose into a one-shot fall.
+- **Guards.** Six guards patrol independently, investigate sounds and bodies, warn nearby guards and search the player's last known position. Guards walk their routes, sneak toward sounds, run in pursuit and kneel to fire. After losing sight of the player, a moving guard briefly crawls before resuming a quiet search.
 - **Stealth and objectives.** Crouching reduces noise and visibility. The HUD shows the lab bearing, objectives, ammunition, guard awareness and interaction prompts. You can pause, retry or finish the mission without reloading assets.
 - **Rendering.** Directional shadow maps cover the terrain, camp, vegetation and guards. Instanced plants use frustum culling and distance-based detail. Wind moves the grass, palm fronds and canopy leaves.
 - **Audio.** A looping [field recording from Chocó, Colombia](sounds/CREDITS.md) fades down inside the lab. Bird and frog calls, guard footsteps, alerts and gunfire use stereo panning and distance attenuation. Footsteps change between grass and gravel and become quieter when crouched.
@@ -75,6 +75,14 @@ To regenerate missing assets, run the corresponding command from the repository 
 blender --background --factory-startup --python tools/create_soldier_death.py
 blender --background --factory-startup --python tools/create_pistol.py
 ```
+
+### Guard animation
+
+[Watch the in-engine motion preview](models/previews/guard-motion.mp4). The preview uses a scripted tracking camera and a fixed action sequence. In play, the AI selects each action independently and movement distance drives the stride.
+
+`models/guard_motion.glb` adds Sneak, Crawl, Brace, CrouchAim, CrouchFire and ProneRest to either soldier model. The loader matches joint names so the two rigs can use different node orders. The base soldier supplies Idle, Walk and Run. A low stance changes the guard's viewpoint and hit zones.
+
+To regenerate the motion library from `models/soldier.glb`, install NumPy and SciPy, run `python tools/create_guard_motion.py` from the repository root and rebuild. The self-test saves `guard-run.bmp`, `guard-sneak.bmp`, `guard-crawl.bmp`, `guard-aim.bmp` and `guard-fire.bmp` for visual review.
 
 ## Surface materials
 

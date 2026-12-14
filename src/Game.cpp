@@ -158,15 +158,23 @@ void Game::drawWindShadows() {
 void Game::drawEnemies() {
     for (size_t i = 0; i < enemyVertexBuffers.size(); i++) {
         const Enemy& en = enemies[i];
-        float gy = heightmap.heightAt(en.x, en.z) + en.deathGroundOffset;
+        float gy = heightmap.heightAt(en.x, en.z) + en.groundOffset;
         XMMATRIX model = XMMatrixRotationY(en.yaw) * XMMatrixTranslation(en.x, gy, en.z);
-        if (en.health <= 0 && enemyDeathAnim < 0) {
+        if (en.health <= 0 && enemyDeathAnim < 0 && !en.proneDeath) {
             // Fallback for installations that only have the original soldier.
             float p = fminf(en.fallTime / enemyFallDuration, 1.0f);
             model = XMMatrixRotationX(-(XM_PIDIV2 - 0.06f) * p * p) * model;
         }
         for (size_t j = 0; j < enemyParts.size(); j++) {
             renderer.drawIndexed(enemyParts[j], model, enemyVertexBuffers[i][j].Get());
+        }
+        // Reuse the existing game prop at the posed wrist in both render passes.
+        if (en.health > 0 && aimClip >= 0 && (en.animIndex == aimClip || en.animIndex == fireClip)) {
+            const float scale = 1.0f / weaponScale;
+            const auto prop = XMMatrixTranslation(-weaponOffset.x,-weaponOffset.y,-weaponOffset.z) *
+                XMMatrixScaling(scale,scale,scale) *
+                XMMatrixTranslation(en.hand.x-0.034f,en.hand.y+0.065f,en.hand.z+0.13f) * model;
+            for (const Mesh& part : weaponParts) renderer.drawIndexed(part, prop);
         }
     }
 }

@@ -63,7 +63,7 @@ void Game::emitNoise(WorldPoint position, float radius) {
         if (guard.health <= 0) continue;
         const float d2 = distanceSquared(guard.x, guard.z, position.x, position.z);
         if (d2 > radius * radius) continue;
-        const WorldPoint ear{guard.x, heightmap.heightAt(guard.x, guard.z) + 1.85f, guard.z};
+        const WorldPoint ear = guard.eyePosition(heightmap.heightAt(guard.x, guard.z));
         // Walls reduce hearing distance; they do not make gunfire inaudible.
         const float heardRadius = world.trace(ear, position) >= 0.999f ? radius : radius * 0.55f;
         if (d2 > heardRadius * heardRadius) continue;
@@ -82,12 +82,17 @@ void Game::emitNoise(WorldPoint position, float radius) {
 void Game::killEnemy(size_t index) {
     if (index >= enemies.size() || enemies[index].health <= 0) return;
     Enemy& guard = enemies[index];
-    sampleAnimation(enemyModel, guard.animIndex, guard.animTime, guard.deathSourcePose);
+    sampleGuardMotion(guard, guard.deathSourcePose);
+    guard.transitionPose.clear();
+    guard.proneDeath = guard.head.y < 0.85f && proneRestClip >= 0;
+    // Enter the collapse after its standing lead-in for guards already on a knee.
+    if (!guard.proneDeath && guard.head.y < 1.6f) guard.deathStart = 0.64f;
     guard.health = 0;
     guard.fallTime = 0.0f;
     guard.deathPoseUploaded = false;
-    guard.deathGroundOffset = 0.0f;
-    guard.animIndex = enemyDeathAnim >= 0 ? enemyDeathAnim : enemyIdleAnim;
+    guard.groundOffset = 0.0f;
+    guard.animIndex = guard.proneDeath ? proneRestClip :
+                      enemyDeathAnim >= 0 ? enemyDeathAnim : enemyIdleAnim;
     guard.animTime = 0.0f;
     guard.suspicion = 0.0f;
     guard.path.clear();
@@ -136,16 +141,14 @@ void Game::updateEnemies(float dt) {
         Enemy& guard = enemies[i];
         if (guard.health <= 0) continue;
         if (mission != MissionState::Playing) {
-            guard.animIndex = enemyIdleAnim;
             continue;
         }
-        guard.animTime += dt;
         guard.stateTime += dt;
         guard.repathTime -= dt;
         guard.attackCooldown = std::max(0.0f, guard.attackCooldown - dt);
 
         const float ground = heightmap.heightAt(guard.x, guard.z);
-        const WorldPoint eye{guard.x, ground + 1.85f, guard.z};
+        const WorldPoint eye = guard.eyePosition(ground);
         const float dx = player.x - guard.x, dz = player.z - guard.z;
         const float distance = std::sqrt(dx * dx + dz * dz);
         const float facing = distance > 0.001f ?
@@ -216,7 +219,10 @@ void Game::updateEnemies(float dt) {
 
         WorldPoint goal = guard.lastKnown;
         float speed = 1.9f;
-        bool move = true;
+        bool move = true, fired = false;
+        int movingClip = enemyWalkAnim;
+        const bool recovering = fireClip >= 0 && guard.animIndex == fireClip &&
+                                guard.animTime < enemyModel.animations[fireClip].duration;
         switch (guard.state) {
         case GuardState::Patrol:
             if (guard.patrol.empty()) { move = false; break; }
@@ -235,10 +241,22 @@ void Game::updateEnemies(float dt) {
             }
             break;
         case GuardState::Investigate:
+            if (sneakClip >= 0) {
+                movingClip = sneakClip;
+                speed = 0.98f;
+            }
             if (distanceSquared(guard.x, guard.z, goal.x, goal.z) < 1.2f * 1.2f || guard.stateTime > 14.0f)
                 changeState(guard, GuardState::Search);
             break;
         case GuardState::Search:
+            // Brief low search after losing contact, then rise into a quiet walk.
+            if (crawlClip >= 0 && !visible && guard.stateTime < 3.4f) {
+                movingClip = crawlClip;
+                speed = 0.48f;
+            } else if (sneakClip >= 0) {
+                movingClip = sneakClip;
+                speed = 0.98f;
+            }
             if (distanceSquared(guard.x, guard.z, goal.x, goal.z) < 1.2f * 1.2f) {
                 move = false;
                 guard.yaw += dt * 0.8f;
@@ -249,17 +267,23 @@ void Game::updateEnemies(float dt) {
                 move = false;
             }
             break;
-        case GuardState::Combat:
+        case GuardState::Combat: {
+            movingClip = runClip >= 0 ? runClip : enemyWalkAnim;
             speed = 2.7f;
-            move = !visible || distance > 13.0f;
+            // Pause the pursuit long enough to finish the kneel and the one-shot recovery.
+            const bool preparing = aimClip >= 0 && distance < 32 && guard.attackCooldown < 0.48f;
+            move = !visible || (distance > 13.0f && !preparing && !recovering);
             turnToward(guard, goal.x, goal.z, dt);
-            if (visible && facing > 0.94f && distance < 32.0f &&
+            const bool settled = aimClip < 0 || (guard.animIndex == aimClip && guard.transitionPose.empty());
+            if (settled && visible && facing > 0.94f && distance < 32.0f &&
                 guard.stateTime > 0.8f && guard.attackCooldown <= 0.0f) {
+                fired = true;
                 damagePlayer(distance > 23.0f ? 5 : 8);
                 playAt(SoundCue::EnemyShot, eye, 0.72f, 68);
                 guard.attackCooldown = 1.5f + static_cast<float>(i) * 0.09f;
             }
             break;
+        }
         }
 
         const float oldX = guard.x, oldZ = guard.z;
@@ -287,9 +311,12 @@ void Game::updateEnemies(float dt) {
         }
 
         // Measure actual walking distance, excluding separation pushes.
-        guard.stepDistance += std::hypot(guard.x - oldX, guard.z - oldZ);
-        if (guard.stepDistance >= 0.85f) {
-            guard.stepDistance -= 0.85f;
+        const float travelled = std::hypot(guard.x - oldX, guard.z - oldZ);
+        const float stepLength = movingClip == sneakClip ? 0.56f : movingClip == runClip ? 1.075f : 0.85f;
+        if (movingClip == crawlClip || movingClip != guard.animIndex) guard.stepDistance = 0;
+        else guard.stepDistance += travelled;
+        if (travelled > 0 && guard.stepDistance >= stepLength) {
+            guard.stepDistance -= stepLength;
             playStep({guard.x, heightmap.heightAt(guard.x, guard.z), guard.z}, false);
         }
 
@@ -306,7 +333,11 @@ void Game::updateEnemies(float dt) {
                            guard.z + sz / d * push, 0.45f, ground, 2.2f);
             }
         }
-        guard.animIndex = distanceSquared(oldX, oldZ, guard.x, guard.z) > 0.000001f ? enemyWalkAnim : enemyIdleAnim;
+        int clip = travelled > 0.0001f ? movingClip : enemyIdleAnim;
+        if (guard.state == GuardState::Combat && !move && aimClip >= 0) {
+            clip = fireClip >= 0 && (fired || recovering) ? fireClip : aimClip;
+        }
+        advanceGuardMotion(guard, clip, dt, travelled);
         detection = std::max(detection, guard.suspicion);
     }
 }
