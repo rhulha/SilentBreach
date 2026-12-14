@@ -627,6 +627,34 @@ bool Game::runEncounterChecks(Window& window) {
     for (int i=0;i<20;++i) updateAim(0.05f,true);
     capture("screenshots/tower-scope.bmp");
     check(scoped() && equipped.loaded==5 && rifleModel.indexCount>0, "second slot loads and zooms");
+    auto magnification=[&]() { return XMVectorGetY(camera.getProjectionMatrix().r[1]); };
+    check(fabsf(magnification()-6)<0.01f,"initial scope view is 6x");
+    updateAim(0.016f,true,WHEEL_DELTA/2);
+    check(zoomTarget==6,"partial wheel movement waits for a full notch");
+    updateAim(0.016f,true,WHEEL_DELTA/2);
+    check(zoomTarget==7 && zoom>6 && zoom<7,"wheel notches change zoom smoothly");
+    auto settleZoom=[&](int notches) {
+        updateAim(0.016f,true,notches*WHEEL_DELTA);
+        float sensitivity=0;
+        for(int i=0;i<20;++i) sensitivity=updateAim(0.05f,true);
+        return sensitivity;
+    };
+    float highSensitivity=settleZoom(20);
+    check(fabsf(magnification()-16)<0.01f && fabsf(highSensitivity-1.f/16)<0.001f,
+          "zoom stops at 16x and scales screen motion");
+    capture("screenshots/zoom-16x.bmp");
+    float lowSensitivity=settleZoom(-20);
+    check(fabsf(magnification()-4)<0.01f && fabsf(lowSensitivity-0.25f)<0.001f,
+          "negative scrolling stops at 4x");
+    capture("screenshots/zoom-4x.bmp");
+    settleZoom(5);
+    updateAim(0.1f,false,WHEEL_DELTA);
+    selectRifle(false);
+    updateAim(0.1f,true,-WHEEL_DELTA);
+    selectRifle(true);
+    settleZoom(0);
+    check(fabsf(magnification()-9)<0.01f,"zoom persists across slot changes and ignores unscoped scrolling");
+    settleZoom(-3);
     fireEquipped();
     check(enemies.back().health==0 && kills==1 && equipped.loaded==4,
           "tower sentry uses platform height for gameplay and mission count");
@@ -872,6 +900,11 @@ bool Game::runEncounterChecks(Window& window) {
                std::abs(aspect - float(w)/h) < 0.0001f;
     };
     Input input;
+    PostMessage(hwnd,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA),0);
+    PostMessage(hwnd,WM_MOUSEWHEEL,MAKEWPARAM(0,-WHEEL_DELTA/2),0);
+    check(window.processMessages(input) && input.getWheelDelta()==-3*WHEEL_DELTA/2 &&
+          window.processMessages(input) && input.getWheelDelta()==0,
+          "mouse wheel deltas accumulate with sign and clear on the next frame");
     PostMessage(hwnd, WM_KEYDOWN, VK_F11, 0);
     PostMessage(hwnd, WM_KEYDOWN, VK_F11, 1L << 30);
     check(window.processMessages(input), "message pump dispatches queued fullscreen keys");

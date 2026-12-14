@@ -131,6 +131,8 @@ bool Window::processMessages(Input& input) {
         if (msg.message == WM_QUIT) return false;
         // The foreground WM_INPUT message must still reach DefWindowProc for cleanup.
         if (msg.hwnd == hwnd && msg.message == WM_INPUT) input.processRawInput(msg.lParam);
+        if (msg.hwnd == hwnd && msg.message == WM_MOUSEWHEEL)
+            input.addWheelDelta(GET_WHEEL_DELTA_WPARAM(msg.wParam));
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }

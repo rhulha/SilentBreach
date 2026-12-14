@@ -52,7 +52,8 @@ The camera, HUD and screenshots follow the actual render size. VSync starts enab
 | Mouse | Look |
 | Hold Ctrl | Crouch / quiet movement |
 | 1 / 2 | Select pistol / sniper rifle |
-| Hold right mouse | Aim or enter the 4x scope view |
+| Hold right mouse | Aim or enter the scope view |
+| Mouse wheel in scope | Adjust zoom from 4x to 16x in 1x steps. Starts at 6x and remembers the setting for the session. |
 | Left mouse click | Fire one round |
 | R | Reload |
 | F | Silent takedown when prompted |

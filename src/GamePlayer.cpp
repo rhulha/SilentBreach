@@ -21,6 +21,7 @@ void Game::resetEncounter() {
     equipped = pistolStart;
     stowed = rifleStart;
     rifleSelected = false;
+    wheelRemainder = 0;
     reloadTime = fireCooldown = recoilTime = flashTime = 0.0f;
     detection = shutdownProgress = damageFlash = hitMarker = takedownTime = 0.0f;
     footstepTime = aimBlend = verticalVelocity = 0.0f;
@@ -41,16 +42,33 @@ void Game::selectRifle(bool select) {
     if (select == rifleSelected || takedownTime > 0 || consoleReach > 0) return;
     std::swap(equipped,stowed);
     rifleSelected = select;
+    wheelRemainder = 0;
     aiming = false;
     reloadTime = aimBlend = recoilTime = flashTime = 0;
     camera.setFov(XM_PIDIV2);
 }
 
-void Game::updateAim(float dt, bool held) {
+float Game::updateAim(float dt, bool held, int wheelDelta) {
     aiming = held && reloadTime <= 0 && takedownTime <= 0 && consoleReach <= 0;
     aimBlend += ((aiming ? 1.0f : 0.0f)-aimBlend)*fminf(1.0f,dt*12.0f);
-    const float zoomFov = rifleSelected ? 2*atanf(0.25f) : XM_PIDIV2-0.40f;
-    camera.setFov(XM_PIDIV2+(zoomFov-XM_PIDIV2)*aimBlend);
+    if (aiming && scoped()) {
+        // Preserve partial notches from high-resolution wheels across frames.
+        wheelRemainder += wheelDelta;
+        int next = std::clamp(zoomTarget + wheelRemainder/WHEEL_DELTA, minZoom, maxZoom);
+        wheelRemainder %= WHEEL_DELTA;
+        if (next != zoomTarget) {
+            zoomTarget = next;
+            audio.playCue(static_cast<int>(SoundCue::ZoomClick),0.16f);
+        }
+    } else wheelRemainder = 0;
+
+    zoom += (zoomTarget-zoom)*(1-expf(-18*dt));
+    if (fabsf(zoom-zoomTarget)<0.001f) zoom=static_cast<float>(zoomTarget);
+    float zoomFov = rifleSelected ? 2*atanf(1/zoom) : XM_PIDIV2-0.40f;
+    float fov = XM_PIDIV2+(zoomFov-XM_PIDIV2)*aimBlend;
+    camera.setFov(fov);
+    // Keep on-screen motion consistent throughout the zoom transition.
+    return rifleSelected ? tanf(fov*0.5f) : 1-aimBlend*0.35f;
 }
 
 void Game::update(float dt, const Input& input) {
@@ -110,8 +128,7 @@ void Game::update(float dt, const Input& input) {
     currentEyeHeight += ((crouched ? 1.05f : eyeHeight)-currentEyeHeight)*fminf(1.0f,dt*12.0f);
     if (input.isKeyPressed('1')) selectRifle(false);
     else if (input.isKeyPressed('2')) selectRifle(true);
-    updateAim(dt,input.isKeyPressed(VK_RBUTTON));
-    float sensitivity = 1 - aimBlend*(rifleSelected ? 0.75f : 0.35f);
+    float sensitivity = updateAim(dt,input.isKeyPressed(VK_RBUTTON),input.getWheelDelta());
     camera.rotate(-input.getMouseDeltaY()*sensitivity,-input.getMouseDeltaX()*sensitivity);
     float forward = (input.isKeyPressed('W') ? 1.0f : 0.0f)-(input.isKeyPressed('S') ? 1.0f : 0.0f);
     float right = (input.isKeyPressed('D') ? 1.0f : 0.0f)-(input.isKeyPressed('A') ? 1.0f : 0.0f);

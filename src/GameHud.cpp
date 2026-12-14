@@ -155,6 +155,9 @@ void Game::drawHudText(float relativeAspect) {
             }
         }
         rect(638,358,4,4,Red,0.0007f);
+        rect(754,536,84,34,Panel);
+        centered(std::to_string(int(std::round(zoom)))+"X",796,541,1.05f);
+        progressBar(764,561,64,(zoom-minZoom)/(maxZoom-minZoom),Green);
     }
     const int guardCount = (int)enemies.size();
 

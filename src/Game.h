@@ -24,7 +24,7 @@ struct Tree {
 
 enum class GuardState { Patrol, Investigate, Combat, Search };
 enum class MissionState { Playing, Won, Dead };
-enum class SoundCue { GrassStep, GravelStep, EnemyShot, Takedown, Shutdown, Alert, Frog, Bird, MudStep, StoneStep, Siren, Rotor, Sniper, Count };
+enum class SoundCue { GrassStep, GravelStep, EnemyShot, Takedown, Shutdown, Alert, Frog, Bird, MudStep, StoneStep, Siren, Rotor, Sniper, ZoomClick, Count };
 
 struct Enemy {
     float x, z;    // world position on the terrain
@@ -231,7 +231,10 @@ private:
     Mesh rifleModel;
     bool rifleSelected=false;
     void selectRifle(bool select);
-    void updateAim(float dt, bool held);
+    static constexpr int minZoom=4, maxZoom=16, defaultZoom=6;
+    int zoomTarget=defaultZoom, wheelRemainder=0;
+    float zoom=defaultZoom;
+    float updateAim(float dt, bool held, int wheelDelta=0);
     bool scoped() const { return rifleSelected && aimBlend > 0.6f; }
     float reloadTime = 0.0f;
 

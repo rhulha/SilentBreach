@@ -19,6 +19,7 @@ void Game::createSounds() {
     for (int id = 0; id < static_cast<int>(SoundCue::Count); ++id) {
         const auto cue = static_cast<SoundCue>(id);
         float duration = 0.22f;
+        if (cue == SoundCue::ZoomClick) duration = 0.045f;
         if (cue == SoundCue::Siren) duration = 1.25f;
         if (cue == SoundCue::Rotor) duration = 0.5f;
         if (cue == SoundCue::Shutdown) duration = 0.7f;
@@ -33,6 +34,9 @@ void Game::createSounds() {
             mid += (noise - mid) * 0.18f;
             float value = 0;
             switch (cue) {
+            case SoundCue::ZoomClick:
+                value = (0.32f*(noise-mid)+0.4f*sinf(t*12700))*expf(-t*185);
+                break;
             case SoundCue::Sniper:
                 value = (0.65f*mid + 0.48f*sinf(t*640-1100*t*t))*expf(-t*26)
                       + 0.18f*(noise-mid)*expf(-fabsf(t-0.085f)*105);
