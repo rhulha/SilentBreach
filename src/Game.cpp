@@ -72,6 +72,23 @@ Game::~Game() {
     for (auto* resource : resources) resource->Release();
 }
 
+void Game::advanceWind(float dt) {
+    // All temporal frequencies are multiples of 0.01 radians/second.
+    // Wrap on their common period to maintain precision during long sessions.
+    windSeconds = std::fmod(windSeconds + dt, 100.0 * XM_2PI);
+}
+
+WindMotion Game::plantWind(size_t batch, size_t part) const {
+    // Both tree LODs export rigid wood first, then flexible leaf cards.
+    if (part != 1) return {};
+    const float t = static_cast<float>(windSeconds);
+    switch (batch % PlantCount) {
+    case Palm: return {t, 0.42f, 0.15f, 0.60f};
+    case Ceiba: return {t, 0.23f, 0.19f, 0.32f};
+    default: return {};
+    }
+}
+
 void Game::drawStaticWorld(bool shadowPass) {
     XMMATRIX identity = XMMatrixIdentity();
     for (Mesh& m : meshes) {
@@ -95,7 +112,10 @@ void Game::drawStaticWorld(bool shadowPass) {
     for (PlantInstance& plant : plants) {
         size_t batch = plant.kind;
         if (!shadowPass) {
-            if (!frustum.Intersects(plant.bounds)) continue;
+            // Allow for bent tips without changing the LOD threshold.
+            auto swept = plant.bounds;
+            if (plant.kind == Palm || plant.kind == Ceiba) swept.Radius += 0.85f;
+            if (!frustum.Intersects(swept)) continue;
             // Estimate apparent size with the current FOV. Separate switch
             // distances avoid flickering between meshes near the threshold.
             const auto delta = XMVectorSubtract(XMLoadFloat3(&plant.bounds.Center), eye);
@@ -129,10 +149,32 @@ void Game::drawStaticWorld(bool shadowPass) {
     for (size_t i = 0; i < plantBatches.size(); ++i) {
         const auto count = static_cast<uint32_t>(plantBatches[i].size());
         if (!count) continue;
-        for (const Mesh& part : vegetation[i]) {
-            renderer.drawInstances(part, first, count);
+        if (shadowPass) shadowCounts[i] = count;
+        for (size_t j = 0; j < vegetation[i].size(); ++j) {
+            const Mesh& part = vegetation[i][j];
+            const WindMotion wind = plantWind(i, j);
+            if (shadowPass && wind.bend > 0) continue;
+            renderer.drawInstances(part, first, count, wind);
             ++stats.draws;
             stats.triangles += count * (part.indexCount / 3);
+        }
+        first += count;
+    }
+    renderer.endInstances();
+}
+
+// Reuse the full-detail, species-sorted instance stream from the first
+// frame. Moving crowns must only appear in the dynamic depth layer.
+void Game::drawWindShadows() {
+    if (!shadowTransforms) return;
+    renderer.beginInstances(shadowTransforms.Get());
+    uint32_t first = 0;
+    for (size_t i = 0; i < shadowCounts.size(); ++i) {
+        const auto count = shadowCounts[i];
+        if (!count) continue;
+        for (size_t j = 0; j < vegetation[i].size(); ++j) {
+            const WindMotion wind = plantWind(i, j);
+            if (wind.bend > 0) renderer.drawInstances(vegetation[i][j], first, count, wind);
         }
         first += count;
     }
@@ -179,6 +221,7 @@ void Game::render(bool vsync) {
     // Skin once so both passes use the same pose, including during falls.
     updateEnemySkinning();
     renderer.beginShadowPass(Renderer::ShadowLayer::Dynamic);
+    drawWindShadows();
     drawEnemies();
     renderer.endShadowPass(Renderer::ShadowLayer::Dynamic);
 
@@ -194,7 +237,8 @@ void Game::render(bool vsync) {
     updateGrass();
     if (!grassTransforms.empty()) {
         renderer.beginInstances(grassBuffer.Get());
-        renderer.drawInstances(grassMesh, 0, static_cast<uint32_t>(grassTransforms.size()));
+        renderer.drawInstances(grassMesh, 0, static_cast<uint32_t>(grassTransforms.size()),
+                               {static_cast<float>(windSeconds), 0.38f, 0.32f, 0.0f});
         renderer.endInstances();
     }
 

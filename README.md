@@ -77,7 +77,9 @@ Assets are copied beside the executable by the build. No external engine or pack
 
 The four full-detail plant models and their reduced meshes live in `models/rainforest_*.glb`. To regenerate them, install NumPy, Pillow and trimesh and run `python tools/create_rainforest.py`. The models use meters and a ground-level origin. Placement, trunk collision dimensions and trail clearances are defined in `Game::createTrees` in `src/GameScene.cpp`.
 
-Each species has a full model and a smaller `_lod.glb` mesh that shares the original textures. A plant switches detail based on its bounding sphere, camera distance and field of view. The switch back uses a closer threshold to prevent flicker. The cached sun pass always uses full detail. Grass uses one instanced draw with a separate distance fade.
+Each species has a full model and a smaller `_lod.glb` mesh that shares the original textures. A plant switches detail based on its bounding sphere, camera distance and field of view. The switch back uses a closer threshold to prevent flicker. Grass uses one instanced draw with a separate distance fade.
+
+Gusts travel across the terrain and bend grass, palm fronds and canopy leaves in the vertex shader. Attachment points stay fixed. Motion pauses with the game or on focus loss. The cached sun pass covers terrain, buildings, trunks and understory. Moving crowns cast full-detail shadows in the dynamic pass. Grass receives shadows but does not cast them.
 
 The renderer generates mipmaps during loading and uses 8x anisotropic filtering. Foliage mipmaps weight leaf colors by opacity and adjust alpha coverage to keep thin leaves and grass visible. HUD textures and text atlases keep a single level. The self-test saves `canopy.bmp` and `canopy-pan.bmp` for inspecting foliage during a small camera turn.
 
@@ -92,7 +94,7 @@ Start-Process -FilePath .\bin\Release\DirectXFPS.exe -ArgumentList '--benchmark-
 Import-Csv .\bin\Release\DirectXFPS_vegetation.csv
 ```
 
-The hidden benchmark renders three stationary views with VSync disabled. It warms up each view for 10 frames and records 120 more. The CSV reports plant counts and the median and 95th-percentile render times in milliseconds, including the GPU fence. The benchmark excludes gameplay updates and screen capture. Normal gameplay keeps VSync enabled.
+The hidden benchmark renders three stationary views with VSync disabled. It warms up each view for 10 frames and records 120 more. The CSV reports plant counts and the median and 95th-percentile render times in milliseconds, including the GPU fence. The benchmark advances wind by a fixed 1/60 second per measured frame and excludes gameplay updates and screen capture. Normal gameplay keeps VSync enabled.
 
 ## Verification
 

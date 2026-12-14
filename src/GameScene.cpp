@@ -109,9 +109,13 @@ static float cellRand(int ix, int iz, int salt) {
 void Game::createGrass() {
     const XMFLOAT3 up(0, 1, 0);
     grassMesh = createMesh(renderer, {
-        {{-1,0,0},{0,1},up}, {{1,0,0},{1,1},up}, {{1,1,0},{1,0},up}, {{-1,1,0},{0,0},up},
-        {{0,0,-1},{0,1},up}, {{0,0,1},{1,1},up}, {{0,1,1},{1,0},up}, {{0,1,-1},{0,0},up}},
-        {0,1,2,0,2,3,4,5,6,4,6,7}, GameTextures::generateGrassBlade(128), Renderer::MipMode::Cutout);
+        {{-1,0,0},{0,1},up}, {{1,0,0},{1,1},up},
+        {{-1,0.5f,0},{0,0.5f},up}, {{1,0.5f,0},{1,0.5f},up},
+        {{-1,1,0},{0,0},up}, {{1,1,0},{1,0},up},
+        {{0,0,-1},{0,1},up}, {{0,0,1},{1,1},up},
+        {{0,0.5f,-1},{0,0.5f},up}, {{0,0.5f,1},{1,0.5f},up},
+        {{0,1,-1},{0,0},up}, {{0,1,1},{1,0},up}},
+        {0,1,3,0,3,2,2,3,5,2,5,4, 6,7,9,6,9,8,8,9,11,8,11,10}, GameTextures::generateGrassBlade(128), Renderer::MipMode::Cutout);
     grassBuffer = renderer.createDynamicBuffer(kGrassMaxClumps * sizeof(XMFLOAT4X4));
     if (!grassBuffer) throw std::runtime_error("Cannot allocate grass instance buffer");
     grassTransforms.reserve(kGrassMaxClumps);
@@ -161,7 +165,7 @@ void Game::updateGrass() {
         float len = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
         if (len > 1e-6f) for (int k = 0; k < 4; k++) p[k] /= len;
     }
-    const float cullMargin = 0.8f; // clump half-extent, so nothing clips at the screen edge
+    const float cullMargin = 1.0f; // clump half-extent, so nothing clips at the screen edge
 
     const int stride = 2 * grassHalfGrid;
     auto cell = [&](float p) {

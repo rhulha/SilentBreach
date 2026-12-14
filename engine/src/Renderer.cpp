@@ -325,7 +325,7 @@ void Renderer::createRootSignature() {
     params[1].DescriptorTable.pDescriptorRanges = &ranges[1];
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
-    // Per-object model matrix as root constants (b1): set cheaply per draw.
+    // b1 holds a model matrix, or wind parameters when slot 1 supplies matrices.
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[2].Constants.ShaderRegister = 1;
     params[2].Constants.RegisterSpace = 0;
@@ -392,7 +392,14 @@ struct VS_OUTPUT {
 };
 )";
     const std::string vsCode = shared + R"(
-#ifndef INSTANCED
+#ifdef INSTANCED
+cbuffer MotionBuffer : register(b1) {
+    float timeSeconds;
+    float bend;
+    float flutter;
+    float lift;
+};
+#else
 cbuffer ModelBuffer : register(b1) {
     float4x4 model;
 };
@@ -418,6 +425,37 @@ float4x4 worldMatrix(VS_INPUT input) {
 #endif
 }
 
+// Both passes evaluate the same field in undeformed world coordinates.
+// Wind travels along +X/+Z. Nearby plants share gusts, while shorter waves
+// break up the motion across individual branches and blades.
+float4 worldPosition(VS_INPUT input, float4x4 world, out float3 tilt) {
+    float4 pos = mul(float4(input.position, 1), world);
+    tilt = 0;
+#ifdef INSTANCED
+    if (bend > 0) {
+        const float2 wind = float2(0.8, 0.6);
+        const float2 crosswind = float2(-0.6, 0.8);
+        float along = dot(pos.xz, wind);
+        float across = dot(pos.xz, crosswind);
+        float t = timeSeconds;
+        float gust = 0.62 + 0.23*sin(0.83*t - 0.18*along + 0.08*across)
+                          + 0.15*sin(1.37*t - 0.27*along - 0.15*across);
+        float tip = saturate(1.0 - input.uv.y);
+        float sway = sin(2.31*t - 0.49*along + 0.21*across - 0.7*tip);
+        float ripple = sin(6.17*t - 1.65*along + 0.93*across + pos.y*0.73);
+        float push = gust * (0.50 + 0.62*sway + flutter*ripple);
+        float twist = gust * (0.28*sin(1.79*t - 0.38*along + across*0.32) + 0.1*ripple);
+        float2 offset = wind*push + crosswind*twist;
+        float vertical = lift*gust*(0.6*sway + 0.4*ripple) - 0.5*bend*dot(offset, offset);
+        // The quadratic profile fixes roots and bends the outer half most.
+        float scale = length(world[1].xyz);
+        pos.xyz += float3(offset.x, vertical, offset.y) * (scale*bend*tip*tip);
+        tilt.xz = -offset * (tip*bend*0.6);
+    }
+#endif
+    return pos;
+}
+
 struct DepthOutput {
     float4 position : SV_POSITION;
     float2 uv : TEXCOORD0;
@@ -425,16 +463,17 @@ struct DepthOutput {
 
 DepthOutput shadow(VS_INPUT input) {
     DepthOutput output;
-    output.position = mul(mul(float4(input.position, 1), worldMatrix(input)), lightViewProjection);
+    float3 tilt;
+    output.position = mul(worldPosition(input, worldMatrix(input), tilt), lightViewProjection);
     output.uv = input.uv;
     return output;
 }
 
 VS_OUTPUT main(VS_INPUT input) {
     VS_OUTPUT output;
-    float4 pos = float4(input.position, 1.0f);
     float4x4 world = worldMatrix(input);
-    pos = mul(pos, world);
+    float3 tilt;
+    float4 pos = worldPosition(input, world, tilt);
     output.lightPos = mul(pos, lightViewProjection);
     pos = mul(pos, view);
     output.viewDist = length(pos.xyz); // radial, so the fog cut is view-angle independent
@@ -444,6 +483,9 @@ VS_OUTPUT main(VS_INPUT input) {
     // Model matrices are rotation + uniform scale, so transforming the normal
     // by the model matrix keeps its direction; the pixel shader normalizes.
     output.normal = mul(float4(input.normal, 0.0f), world).xyz;
+#ifdef INSTANCED
+    output.normal += tilt * length(output.normal);
+#endif
     return output;
 }
 )";
@@ -1120,7 +1162,9 @@ void Renderer::beginInstances(ID3D12Resource* transforms) {
     commandList->IASetVertexBuffers(1, 1, &stream);
 }
 
-void Renderer::drawInstances(const Mesh& mesh, uint32_t first, uint32_t count) {
+void Renderer::drawInstances(const Mesh& mesh, uint32_t first, uint32_t count, WindMotion wind) {
+    static_assert(sizeof(WindMotion) == 4*sizeof(float));
+    commandList->SetGraphicsRoot32BitConstants(2, 4, &wind, 0);
     recordDraw(commandList.Get(), mesh.vertexBuffer, mesh.indexBuffer, mesh.indexCount, mesh.vertexCount,
                srvHeap->GetGPUDescriptorHandleForHeapStart(), mesh.textureSRV, nullptr, first, count);
 }

@@ -61,6 +61,10 @@ private:
     void createGrass();
     void updateGrass();
     void drawStaticWorld(bool shadowPass);
+    void drawWindShadows();
+    WindMotion plantWind(size_t batch, size_t part) const;
+    void advanceWind(float dt);
+    double windSeconds = 0;
     void drawEnemies();
     bool staticShadowsReady = false;
     void createTrees();
@@ -122,6 +126,7 @@ private:
     std::vector<PlantInstance> plants;
     std::array<std::vector<XMFLOAT4X4>, plantBatchCount> plantBatches;
     ComPtr<ID3D12Resource> visibleTransforms, shadowTransforms;
+    std::array<uint32_t, PlantCount> shadowCounts{};
     struct VegetationStats {
         unsigned visible = 0, draws = 0, triangles = 0;
         unsigned distant = 0;

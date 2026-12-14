@@ -19,6 +19,7 @@ bool Game::benchmarkVegetation() {
         std::array<double, 120> times{};
         for (double& ms : times) {
             const auto start = std::chrono::steady_clock::now();
+            advanceWind(1.0f / 60);
             render(false);
             ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
@@ -423,8 +424,8 @@ bool Game::runEncounterChecks() {
         check(file && file.tellg()>1024,name);
     };
     capture("screenshots/encounter-approach.bmp");
-    check(shadowStats.visible == plants.size() && shadowStats.draws == 6 && !shadowStats.distant,
-          "cached shadows batch all full-detail plants including off-camera casters");
+    check(shadowStats.visible == plants.size() && shadowStats.draws == 4 && !shadowStats.distant,
+          "cached shadows include off-camera trunks and understory but exclude moving leaves");
     // A one-pixel-wide source exercises the last stages of rectangular chains.
     const uint32_t strip[] = {0xff000000, 0xff000000, 0xff0000ff};
     const auto tail = TextureGen::buildMipmaps(strip, 1, 3, false);
@@ -470,7 +471,7 @@ bool Game::runEncounterChecks() {
           plantStats.distant < plantStats.visible && plantStats.draws > 0 && plantStats.draws <= 12,
           "camera pass culls plants and batches both detail levels by material");
     check(!grassTransforms.empty() && grassTransforms.size() < kGrassMaxClumps &&
-          grassMesh.vertexCount == 8, "visible grass instances share one crossed card mesh");
+          grassMesh.vertexCount == 12, "grass shares a segmented mesh with flexible tips");
     showPerformance = true;
     capture("screenshots/vegetation-stats.bmp");
     showPerformance = false;
@@ -544,6 +545,25 @@ bool Game::runEncounterChecks() {
     playerAt(0, 3);
     aimAt({-8, heightmap.heightAt(-8, 10) + 4, 10});
     capture("screenshots/rainforest-trail.bmp");
+    advanceWind(1.2f);
+    capture("screenshots/rainforest-gust.bmp");
+    // Check motion at fixed screen locations with the same camera and LODs.
+    // Sum a small grid so the test does not depend on a single leaf edge.
+    auto motion = [&](float x, float y) {
+        int change = 0;
+        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
+            const float u = x + 0.02f*i, v = y + 0.02f*j;
+            const int a = brightness("screenshots/rainforest-trail.bmp", u, v);
+            const int b = brightness("screenshots/rainforest-gust.bmp", u, v);
+            if (a < 0 || b < 0) return -1;
+            change += std::abs(a-b);
+        }
+        return change;
+    };
+    check(motion(0.42f, 0.27f) > 5, "palm fronds move in a gust");
+    check(motion(0.20f, 0.30f) > 5, "canopy leaves move in a gust");
+    check(motion(0.33f, 0.85f) > 5, "grass bends in a gust");
+    check(motion(0.69f, 0.32f) == 0, "wind leaves the sky fixed");
     // A subpixel pan across the far canopy for comparing texture aliasing.
     playerAt(0, 32, 3.5f);
     camera.rotate(85.0f, 0);

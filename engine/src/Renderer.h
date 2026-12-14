@@ -27,6 +27,12 @@ struct ConstantBuffer {
 
 struct Mesh;
 
+// Per-batch tip displacement in local units. V runs from 1 at the
+// attachment point to 0 at the tip. A zero bend leaves geometry rigid.
+struct WindMotion {
+    float seconds = 0, bend = 0, flutter = 0, lift = 0;
+};
+
 class Renderer {
 public:
     Renderer(int width, int height, HWND hwnd);
@@ -72,7 +78,7 @@ public:
 
     // Slot 1 holds one row-major world matrix per instance.
     void beginInstances(ID3D12Resource* transforms);
-    void drawInstances(const Mesh& mesh, uint32_t first, uint32_t count);
+    void drawInstances(const Mesh& mesh, uint32_t first, uint32_t count, WindMotion wind = {});
     void endInstances();
 
     // Draws using the weapon constant buffer (view-space) so the mesh stays

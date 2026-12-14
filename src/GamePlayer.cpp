@@ -59,6 +59,7 @@ void Game::update(float dt, const Input& input) {
     const bool suspended = paused || !input.isFocused();
     audio.setPaused(suspended);
     if (suspended) return;
+    advanceWind(dt);
     if (mission != MissionState::Playing) {
         updateEnemyDeaths(dt);
         return;
