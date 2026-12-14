@@ -168,7 +168,7 @@ void Game::updateEnemies(float dt) {
                 guard.attackCooldown = 0.95f + static_cast<float>(i) * 0.08f;
                 notification = "SPOTTED - BREAK LINE OF SIGHT";
                 notificationTime = 2.5f;
-                playCue(SoundCue::Alert, 0.35f);
+                playAt(SoundCue::Alert, eye, 0.48f, 56);
                 alertNearby(i, player, 0);
             } else if (guard.suspicion > 0.4f && guard.state == GuardState::Patrol) {
                 changeState(guard, GuardState::Investigate);
@@ -256,7 +256,7 @@ void Game::updateEnemies(float dt) {
             if (visible && facing > 0.94f && distance < 32.0f &&
                 guard.stateTime > 0.8f && guard.attackCooldown <= 0.0f) {
                 damagePlayer(distance > 23.0f ? 5 : 8);
-                playCue(SoundCue::EnemyShot, 0.65f);
+                playAt(SoundCue::EnemyShot, eye, 0.72f, 68);
                 guard.attackCooldown = 1.5f + static_cast<float>(i) * 0.09f;
             }
             break;
@@ -284,6 +284,13 @@ void Game::updateEnemies(float dt) {
                         turnToward(guard, next.x, next.z, dt);
                 }
             }
+        }
+
+        // Measure actual walking distance, excluding separation pushes.
+        guard.stepDistance += std::hypot(guard.x - oldX, guard.z - oldZ);
+        if (guard.stepDistance >= 0.85f) {
+            guard.stepDistance -= 0.85f;
+            playStep({guard.x, heightmap.heightAt(guard.x, guard.z), guard.z}, false);
         }
 
         // Gentle separation keeps guards from occupying the same spot at a

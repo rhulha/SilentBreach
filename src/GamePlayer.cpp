@@ -9,6 +9,8 @@ static WorldPoint point(FXMVECTOR v) {
 }
 
 void Game::resetEncounter() {
+    audio.resetEffects();
+    callTimer = 2.5f;
     mission = MissionState::Playing;
     paused = crouched = aiming = productionDisabled = canShutdown = false;
     health = 100; magAmmo = magSize; reserveAmmo = 48;
@@ -43,7 +45,9 @@ void Game::update(float dt, const Input& input) {
     bool capture = input.isKeyPressed(VK_F12);
     if (capture && !previousCapture) screenCapture.requestCapture();
     previousCapture = capture;
-    if (paused || !input.isFocused()) return;
+    const bool suspended = paused || !input.isFocused();
+    audio.setPaused(suspended);
+    if (suspended) return;
     if (mission != MissionState::Playing) {
         updateEnemyDeaths(dt);
         return;
@@ -109,11 +113,12 @@ void Game::update(float dt, const Input& input) {
         feet = nextFeet;
     }
     camera.setPosition(XMVectorSet(px,feet+currentEyeHeight,pz,1));
+    updateSoundscape(dt);
     float distance = sqrtf((px-before.x)*(px-before.x)+(pz-before.z)*(pz-before.z));
     footstepTime -= dt;
     if (onGround && distance > 0.005f && footstepTime <= 0) {
         emitNoise({px,feet,pz},crouched ? 1.4f : 9.0f);
-        playCue(SoundCue::Footstep,crouched ? 0.14f : 0.45f);
+        playStep({px,feet,pz}, true);
         footstepTime = crouched ? 0.70f : 0.43f;
     }
 
@@ -189,7 +194,8 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
     }
     if (takedown && takedownTarget >= 0) {
         killEnemy((size_t)takedownTarget); silentKills++; takedownTime=0.65f;
-        playCue(SoundCue::Takedown);
+        const Enemy& target = enemies[takedownTarget];
+        playAt(SoundCue::Takedown, {target.x, heightmap.heightAt(target.x,target.z)+1, target.z}, 1, 8);
         emitNoise(p,2.0f); takedownTarget=-1;
         notification="SILENT TAKEDOWN"; notificationTime=1.8f;
     }
@@ -200,7 +206,7 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
         shutdownProgress = fminf(3.0f,shutdownProgress+dt);
         if (shutdownProgress >= 3.0f) {
             productionDisabled=true; canShutdown=false;
-            playCue(SoundCue::Shutdown);
+            playAt(SoundCue::Shutdown, shutdownPoint, 0.85f, 16);
             notification="PRODUCTION DISABLED. CLEAR THE REMAINING GUARDS."; notificationTime=4;
             emitNoise(shutdownPoint,18.0f);
         }

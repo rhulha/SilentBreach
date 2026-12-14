@@ -26,6 +26,9 @@ Audio::Audio() {
         AudioLog("CreateMasteringVoice failed");
     }
     if (masterVoice) {
+        XAUDIO2_VOICE_DETAILS details{};
+        masterVoice->GetVoiceDetails(&details);
+        channels = details.InputChannels;
         WAVEFORMATEX format{};
         format.wFormatTag=WAVE_FORMAT_PCM; format.nChannels=1; format.nSamplesPerSec=kCueSampleRate;
         format.wBitsPerSample=16; format.nBlockAlign=2; format.nAvgBytesPerSec=kCueSampleRate*2;
@@ -39,6 +42,7 @@ int Audio::addCue(std::vector<int16_t> samples) {
 }
 
 Audio::~Audio() {
+    if (ambience) ambience->DestroyVoice();
     for (auto* v : cueVoices) if (v) v->DestroyVoice();
     for (auto* v : voices) {
         if (v) v->DestroyVoice();
@@ -46,8 +50,8 @@ Audio::~Audio() {
     if (masterVoice) masterVoice->DestroyVoice();
 }
 
-bool Audio::loadWav(const std::string& relativePath) {
-    if (!xaudio || !masterVoice) return false;
+static bool readWav(const std::string& relativePath, std::vector<uint8_t>& formatBytes,
+                    std::vector<uint8_t>& audioBytes) {
 
     // Resolve relative to the executable so cwd does not matter.
     char exe[MAX_PATH] = {};
@@ -57,14 +61,19 @@ bool Audio::loadWav(const std::string& relativePath) {
     dir = (slash == std::string::npos) ? "." : dir.substr(0, slash);
     std::string full = dir + "\\" + relativePath;
 
-    std::ifstream file(full, std::ios::binary);
+    std::ifstream file(full, std::ios::binary | std::ios::ate);
     if (!file) {
         AudioLog("Could not open WAV: " + full);
         return false;
     }
-    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::streamoff length = file.tellg();
+    if (length < 12 || length > XAUDIO2_MAX_BUFFER_BYTES) return false;
+    std::vector<uint8_t> bytes(static_cast<size_t>(length));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), length)) return false;
+    audioBytes.clear();
 
-    if (bytes.size() < 12 || std::memcmp(bytes.data(), "RIFF", 4) != 0 ||
+    if (std::memcmp(bytes.data(), "RIFF", 4) != 0 ||
         std::memcmp(bytes.data() + 8, "WAVE", 4) != 0) {
         AudioLog("Not a RIFF/WAVE file: " + full);
         return false;
@@ -93,6 +102,54 @@ bool Audio::loadWav(const std::string& relativePath) {
         return false;
     }
 
+    return true;
+}
+
+bool Audio::loadAmbience(const std::string& path) {
+    std::vector<uint8_t> format;
+    if (ambience || !masterVoice || !readWav(path, format, ambienceBytes)) return false;
+    const auto* fmt = reinterpret_cast<const WAVEFORMATEX*>(format.data());
+    if (FAILED(xaudio->CreateSourceVoice(&ambience, fmt))) return false;
+    XAUDIO2_BUFFER loop{};
+    loop.AudioBytes = static_cast<UINT32>(ambienceBytes.size());
+    loop.pAudioData = ambienceBytes.data();
+    loop.LoopCount = XAUDIO2_LOOP_INFINITE;
+    ambience->SetVolume(0);
+    if (FAILED(ambience->SubmitSourceBuffer(&loop)) || FAILED(ambience->Start())) {
+        ambience->DestroyVoice();
+        ambience = nullptr;
+        return false;
+    }
+    AudioLog("Looping ambience: " + path + " output channels=" + std::to_string(channels));
+    return true;
+}
+
+void Audio::setAmbienceVolume(float volume) {
+    if (ambience) ambience->SetVolume(std::clamp(volume, 0.0f, 1.0f));
+}
+
+void Audio::setPaused(bool pause) {
+    if (!masterVoice || paused == pause) return;
+    if (pause) xaudio->StopEngine();
+    else if (FAILED(xaudio->StartEngine())) return;
+    paused = pause;
+}
+
+void Audio::resetEffects() {
+    auto clear = [](IXAudio2SourceVoice* voice) {
+        if (voice) {
+            voice->Stop();
+            voice->FlushSourceBuffers();
+        }
+    };
+    for (auto* voice : voices) clear(voice);
+    for (auto* voice : cueVoices) clear(voice);
+    for (auto& emitter : emitters) emitter = {};
+}
+
+bool Audio::loadWav(const std::string& relativePath) {
+    std::vector<uint8_t> formatBytes;
+    if (!masterVoice || ready || !readWav(relativePath, formatBytes, audioBytes)) return false;
     const WAVEFORMATEX* fmt = reinterpret_cast<const WAVEFORMATEX*>(formatBytes.data());
     for (int i = 0; i < kPool; i++) {
         if (FAILED(xaudio->CreateSourceVoice(&voices[i], fmt))) {
@@ -102,7 +159,7 @@ bool Audio::loadWav(const std::string& relativePath) {
     }
 
     ready = true;
-    AudioLog("Loaded WAV: " + full + " channels=" + std::to_string(fmt->nChannels) +
+    AudioLog("Loaded WAV: " + relativePath + " channels=" + std::to_string(fmt->nChannels) +
              " rate=" + std::to_string(fmt->nSamplesPerSec) + " bits=" + std::to_string(fmt->wBitsPerSample) +
              " dataBytes=" + std::to_string(audioBytes.size()));
     return true;
@@ -126,23 +183,73 @@ void Audio::play() {
     voice->Start(0);
 }
 
-void Audio::playCue(int cue, float volume, float pan) {
-    if (!masterVoice || cue<0 || cue>=static_cast<int>(cueSamples.size())) return;
-    IXAudio2SourceVoice* voice=cueVoices[nextCueVoice];
-    nextCueVoice=(nextCueVoice+1)%kPool;
-    if (!voice) return;
-    voice->Stop(); voice->FlushSourceBuffers();
-    voice->SetVolume((std::clamp)(volume,0.0f,1.0f));
-    XAUDIO2_VOICE_DETAILS details{}; masterVoice->GetVoiceDetails(&details);
-    if (details.InputChannels==2) {
-        pan=(std::clamp)(pan,-1.0f,1.0f);
-        float levels[2]={0.7f*(1.0f-pan),0.7f*(1.0f+pan)};
-        voice->SetOutputMatrix(masterVoice,1,2,levels);
+Audio::Mix Audio::spatialMix(WorldPoint listener, WorldPoint forward, WorldPoint source, float range) {
+    const float x = source.x - listener.x, y = source.y - listener.y, z = source.z - listener.z;
+    const float distance = std::sqrt(x*x + y*y + z*z);
+    if (distance >= range) return {};
+    // Project onto camera right, ignoring pitch. Vertical or very close sounds
+    // stay near the center, with a little crossfeed even at the sides.
+    const float horizontal = std::hypot(forward.x, forward.z);
+    const float side = (x*forward.z - z*forward.x) /
+                       (std::max(horizontal, 0.001f) * std::max(distance, 1.0f));
+    const float t = distance / range;
+    const float gain = (1 - t*t) / (1 + 4*t*t);
+    return {gain, 0.92f * side};
+}
+
+void Audio::applyMix(IXAudio2SourceVoice* voice, float volume, float pan) {
+    voice->SetVolume(std::clamp(volume, 0.0f, 1.0f));
+    if (channels < 2) return;
+    // Equal-power stereo. Use the front pair on surround endpoints.
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    float levels[XAUDIO2_MAX_AUDIO_CHANNELS] = {};
+    levels[0] = std::sqrt(0.5f * (1 - pan));
+    levels[1] = std::sqrt(0.5f * (1 + pan));
+    voice->SetOutputMatrix(masterVoice, 1, channels, levels);
+}
+
+void Audio::setListener(WorldPoint position, WorldPoint forward) {
+    listener = position;
+    facing = forward;
+    for (int i = 0; i < kCuePool; ++i) {
+        auto& emitter = emitters[i];
+        if (emitter.range <= 0) continue;
+        XAUDIO2_VOICE_STATE state{};
+        cueVoices[i]->GetState(&state, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        if (!state.BuffersQueued) {
+            emitter = {};
+            continue;
+        }
+        const Mix mix = spatialMix(listener, facing, emitter.source, emitter.range);
+        applyMix(cueVoices[i], emitter.volume * mix.gain, mix.pan);
     }
-    const auto& samples=cueSamples[cue];
+}
+
+void Audio::playAt(int cue, WorldPoint source, float volume, float range, float pitch) {
+    const Mix mix = spatialMix(listener, facing, source, range);
+    if (mix.gain > 0) startCue(cue, volume * mix.gain, mix.pan, pitch, {source, volume, range});
+}
+
+void Audio::playCue(int cue, float volume, float pan, float pitch) {
+    startCue(cue, volume, pan, pitch, {});
+}
+
+void Audio::startCue(int cue, float volume, float pan, float pitch, Emitter emitter) {
+    if (!masterVoice || cue < 0 || cue >= static_cast<int>(cueSamples.size())) return;
+    const int slot = nextCueVoice;
+    nextCueVoice = (nextCueVoice + 1) % kCuePool;
+    auto* voice = cueVoices[slot];
+    if (!voice) return;
+    voice->Stop();
+    voice->FlushSourceBuffers();
+    emitters[slot] = emitter;
+    applyMix(voice, volume, pan);
+    voice->SetFrequencyRatio(std::clamp(pitch, 0.5f, 2.0f));
+    const auto& samples = cueSamples[cue];
     XAUDIO2_BUFFER buffer{};
-    buffer.AudioBytes=static_cast<UINT32>(samples.size()*sizeof(int16_t));
-    buffer.pAudioData=reinterpret_cast<const BYTE*>(samples.data());
-    buffer.Flags=XAUDIO2_END_OF_STREAM;
-    voice->SubmitSourceBuffer(&buffer); voice->Start();
+    buffer.AudioBytes = static_cast<UINT32>(samples.size() * sizeof(int16_t));
+    buffer.pAudioData = reinterpret_cast<const BYTE*>(samples.data());
+    buffer.Flags = XAUDIO2_END_OF_STREAM;
+    voice->SubmitSourceBuffer(&buffer);
+    voice->Start();
 }

@@ -21,12 +21,13 @@ struct Tree {
 
 enum class GuardState { Patrol, Investigate, Combat, Search };
 enum class MissionState { Playing, Won, Dead };
-enum class SoundCue { Footstep, EnemyShot, Takedown, Shutdown, Alert, Count };
+enum class SoundCue { GrassStep, GravelStep, EnemyShot, Takedown, Shutdown, Alert, Frog, Bird, Count };
 
 struct Enemy {
     float x, z;    // world position on the terrain
     float yaw;     // facing (radians); model forward is +Z at yaw 0
     int health = 100;
+    float stepDistance = 0;
     float fallTime = 0.0f; // non-looping death clock
     std::vector<GltfLocalPose> deathSourcePose; // pose at the moment of death
     bool deathPoseUploaded = false;
@@ -79,7 +80,12 @@ private:
     void updateEnemySkinning();
     void drawHudText();
     void createSounds();
-    void playCue(SoundCue cue, float volume = 1.0f) { audio.playCue(static_cast<int>(cue), volume); }
+    void updateSoundscape(float dt);
+    void playAt(SoundCue cue, WorldPoint source, float volume, float range, float pitch = 1);
+    void playStep(WorldPoint feet, bool player);
+    float ambienceLevel = 0, callTimer = 0;
+    uint32_t soundSeed = 7139;
+    float soundRandom();
 
     Renderer& renderer;
     Camera camera;

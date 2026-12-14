@@ -13,6 +13,28 @@ bool Game::runEncounterChecks() {
         log.flush();
         condition ? ++passed : ++failed;
     };
+    const WorldPoint north{0,0,1}, east{5,0,0};
+    const auto right = Audio::spatialMix({}, north, east, 20);
+    const auto left = Audio::spatialMix({}, {0,0,-1}, east, 20);
+    check(right.pan > 0.8f && left.pan < -0.8f && right.gain == left.gain,
+          "turning around mirrors a fixed source without changing its volume");
+    const auto center = Audio::spatialMix({}, north, {}, 20);
+    const auto distant = Audio::spatialMix({}, north, {0,0,15}, 20);
+    check(center.pan == 0 && center.gain == 1 && right.gain < center.gain &&
+          distant.gain < right.gain && distant.gain > 0 && Audio::spatialMix({}, north, {0,0,20}, 20).gain == 0,
+          "distance fades audio to silence at its range and remains stable at the listener");
+    check(Audio::spatialMix({}, {0,0.8f,0.6f}, east, 20).pan > 0.8f &&
+          Audio::spatialMix({}, north, {0,5,0}, 20).pan == 0,
+          "pitch preserves stereo orientation and overhead sounds stay centered");
+    resetEncounter();
+    callTimer = 0;
+    for (int i = 0; i < 30; ++i) updateSoundscape(0.05f);
+    const float outside = ambienceLevel;
+    camera.reset(XMVectorSet(8, heightmap.heightAt(8,50)+1.7f, 50, 1));
+    for (int i = 0; i < 30; ++i) updateSoundscape(0.05f);
+    check(ambienceLevel < outside * 0.5f && callTimer > 0,
+          "forest calls reschedule and the jungle bed softens inside the lab");
+    audio.setAmbienceVolume(0);
     const WorldCollision originalWorld = world;
     auto tick = [&](float seconds) {
         const int steps = static_cast<int>(std::ceil(seconds / 0.05f));
