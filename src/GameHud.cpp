@@ -83,7 +83,7 @@ void emitText(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices,
 void Game::createHud() {
     Texture font = TextureGen::generateFontAtlas();
     hudText.texture = renderer.createTexture(font.data.data(), font.width, font.height, Renderer::MipMode::None).Detach();
-    hudText.textureSRV = renderer.createTextureSRV(hudText.texture);
+    hudText.material = renderer.createMaterial(hudText.texture);
     hudText.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex)).Detach();
     hudText.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();
 
@@ -100,7 +100,7 @@ void Game::createHud() {
         for (int x = 0; x < palette.width; ++x)
             palette.data[(size_t)y * palette.width + x] = colors[x / 4];
     hudPanels.texture = renderer.createTexture(palette.data.data(), palette.width, palette.height, Renderer::MipMode::None).Detach();
-    hudPanels.textureSRV = renderer.createTextureSRV(hudPanels.texture);
+    hudPanels.material = renderer.createMaterial(hudPanels.texture);
     hudPanels.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex)).Detach();
     hudPanels.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();
 }
@@ -320,7 +320,7 @@ void Game::drawHudText(float relativeAspect) {
         mesh.vertexCount = (uint32_t)vertices.size();
         mesh.indexCount = (uint32_t)indices.size();
         renderer.drawIndexedHud(mesh.vertexBuffer, mesh.indexBuffer, mesh.indexCount,
-                                mesh.vertexCount, mesh.textureSRV);
+                                mesh.vertexCount, mesh.material);
     };
     draw(hudPanels, panelVertices, panelIndices);
     draw(hudText, textVertices, textIndices);

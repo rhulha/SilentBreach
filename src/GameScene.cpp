@@ -95,7 +95,45 @@ void Game::createTerrain() {
         }
     }
 
-    meshes.push_back(createMesh(renderer,verts, idx, GameTextures::generateGrass(128)));
+    Texture earth = GameTextures::generateGrass(256);
+    auto maps = GameTextures::surfaceMaps(GameTextures::Surface::Earth, earth);
+    meshes.push_back(createMesh(renderer, verts, idx, earth, Renderer::MipMode::Color, &maps));
+
+    // Low, partly buried stones beside the trail. Keep these decorative clumps
+    // out of the walking corridor and batch them into one static shadow caster.
+    verts.clear();
+    idx.clear();
+    constexpr int sides = 12, rings = 6;
+    for (int i = 0; i < 36; ++i) {
+        const float side = (i%2) ? -1.f : 1.f;
+        const float cx = side*(3.25f + 2.8f*TextureGen::hash2(i,1));
+        const float cz = 2 + 19*TextureGen::hash2(i,2);
+        const float cy = heightmap.heightAt(cx,cz) - 0.06f;
+        const float radius = 0.24f + 0.62f*TextureGen::hash2(i,3);
+        const uint32_t base = uint32_t(verts.size());
+        for (int row = 0; row <= rings; ++row) {
+            float latitude = -0.65f + (XM_PIDIV2+0.65f)*row/rings;
+            for (int col = 0; col <= sides; ++col) {
+                float angle = XM_2PI*col/sides;
+                float r = radius * (0.83f + 0.3f*TextureGen::hash2(i*sides+col%sides,row));
+                float x = cosf(latitude)*cosf(angle), z = cosf(latitude)*sinf(angle);
+                float y = sinf(latitude);
+                if (row == rings) r = radius;
+                XMFLOAT3 n;
+                XMStoreFloat3(&n, XMVector3Normalize(XMVectorSet(x, y/0.55f, z/0.75f, 0)));
+                verts.push_back({{cx+r*x,cy+0.55f*r*y,cz+0.75f*r*z},
+                                 {float(col)/sides,1.f-float(row)/rings}, n});
+                if (row < rings && col < sides) {
+                    uint32_t a = base + row*(sides+1) + col, b = a+sides+1;
+                    idx.insert(idx.end(), {a,b,a+1});
+                    if (row+1 < rings) idx.insert(idx.end(), {a+1,b,b+1});
+                }
+            }
+        }
+    }
+    Texture stone = TextureGen::generateSolid(256, TextureGen::rgba(113,111,93));
+    maps = GameTextures::surfaceMaps(GameTextures::Surface::Stone, stone);
+    meshes.push_back(createMesh(renderer, verts, idx, stone, Renderer::MipMode::Color, &maps));
 }
 
 // Preserve the original placement hash with defined 32-bit wraparound.
@@ -249,13 +287,22 @@ void Game::createTrees() {
         };
         auto full = vertices(model);
         if (points.empty()) continue;
+        ModelTextures textures;
         for (size_t mi = 0; mi < model.meshes.size(); ++mi) {
             const SkinnedMesh& sm = model.meshes[mi];
-            if (sm.imageIndex < 0 || sm.imageIndex >= static_cast<int>(model.images.size())) continue;
-            const auto& image = model.images[sm.imageIndex];
-            if (image.pixels.empty() || sm.indices.empty()) continue;
-            vegetation[kind].push_back(createMesh(renderer, full[mi], sm.indices,
-                Texture{image.pixels, image.width, image.height}, Renderer::MipMode::Cutout));
+            if (sm.indices.empty()) continue;
+            Mesh mesh = createGeometry(renderer, full[mi], sm.indices);
+            const bool bark = (kind == Palm || kind == Ceiba) && mi == 0;
+            SurfaceMaps detail{};
+            if (bark && sm.imageIndex >= 0 && !model.images[sm.imageIndex].pixels.empty()) {
+                const auto& im = model.images[sm.imageIndex];
+                detail = GameTextures::barkMaps(im.pixels, im.width, im.height);
+            }
+            textures.bind(renderer, mesh, model, sm, Renderer::MipMode::Cutout,
+                          detail.normal.data.empty() ? nullptr : &detail);
+            // The original plant exports omit metallicFactor (glTF defaults to metal).
+            if (sm.metallicRoughnessImage < 0) mesh.material.surface.z = 0;
+            vegetation[kind].push_back(mesh);
         }
 
         // The generator exports the same part order at both resolutions.
@@ -271,7 +318,7 @@ void Game::createTrees() {
             for (size_t mi = 0; mi < lod.meshes.size(); ++mi) {
                 const auto& indices = lod.meshes[mi].indices;
                 Mesh mesh{};
-                mesh.textureSRV = vegetation[kind][mi].textureSRV;
+                mesh.material = vegetation[kind][mi].material;
                 mesh.vertexCount = static_cast<uint32_t>(reduced[mi].size());
                 mesh.indexCount = static_cast<uint32_t>(indices.size());
                 mesh.vertexBuffer = renderer.createVertexBuffer(reduced[mi].data(), reduced[mi].size()*sizeof(Vertex)).Detach();
@@ -415,6 +462,7 @@ void Game::createWeapon() {
         std::vector<GltfMat> globals;
         poseAnimation(model, -1, 0.0f, globals);
         size_t triangles = 0;
+        ModelTextures textures;
         for (const SkinnedMesh& sm : model.meshes) {
             if (sm.vertices.empty() || sm.indices.empty() ||
                 sm.node < 0 || sm.node >= (int)globals.size()) continue;
@@ -443,18 +491,9 @@ void Game::createWeapon() {
                             XMFLOAT3(n.x, n.y, -n.z)};
             }
 
-            // Material factors are linear in glTF. This renderer's procedural
-            // textures and UNORM backbuffer use display-space colors, so encode
-            // factors the same way before applying the existing diffuse light.
-            auto displayByte = [](float linear) -> uint32_t {
-                linear = fminf(fmaxf(linear, 0.0f), 1.0f);
-                float srgb = linear <= 0.0031308f ? linear * 12.92f
-                    : 1.055f * powf(linear, 1.0f / 2.4f) - 0.055f;
-                return (uint32_t)(srgb * 255.0f + 0.5f);
-            };
-            uint32_t color = displayByte(sm.color.x) | (displayByte(sm.color.y) << 8) |
-                             (displayByte(sm.color.z) << 16) | 0xFF000000u;
-            weaponParts.push_back(createMesh(renderer,verts, sm.indices, TextureGen::generateSolid(1, color)));
+            Mesh mesh = createGeometry(renderer, verts, sm.indices);
+            textures.bind(renderer, mesh, model, sm);
+            weaponParts.push_back(mesh);
             triangles += sm.indices.size() / 3;
         }
         weaponModelLoaded = !weaponParts.empty();

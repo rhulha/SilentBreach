@@ -25,6 +25,14 @@ struct ConstantBuffer {
     XMFLOAT4 sunDirection = {};
 };
 
+// Four consecutive SRVs plus per-draw glTF factors. Zero normal scale
+// and occlusion strength disable the corresponding texture lookups.
+struct Material {
+    D3D12_GPU_DESCRIPTOR_HANDLE textures{};
+    XMFLOAT4 baseColor = {1,1,1,1};
+    XMFLOAT4 surface = {0, 0.88f, 0, 0}; // normal scale, roughness, metallic, AO strength
+};
+
 struct Mesh;
 
 // Per-batch tip displacement in local units. V runs from 1 at the
@@ -64,7 +72,8 @@ public:
     ComPtr<ID3D12Resource> createDynamicBuffer(size_t byteSize);
     void updateDynamicBuffer(ID3D12Resource* buffer, const void* data, size_t size);
 
-    D3D12_GPU_DESCRIPTOR_HANDLE createTextureSRV(ID3D12Resource* texture);
+    Material createMaterial(ID3D12Resource* base, ID3D12Resource* normal = nullptr,
+                            ID3D12Resource* metallicRoughness = nullptr, ID3D12Resource* occlusion = nullptr);
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
                               const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection);
     void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
@@ -76,7 +85,7 @@ public:
         ID3D12Resource* indexBuffer,
         uint32_t indexCount,
         uint32_t vertexCount,
-        D3D12_GPU_DESCRIPTOR_HANDLE texture,
+        const Material& material,
         const XMMATRIX& model
     );
 
@@ -92,7 +101,7 @@ public:
         ID3D12Resource* indexBuffer,
         uint32_t indexCount,
         uint32_t vertexCount,
-        D3D12_GPU_DESCRIPTOR_HANDLE texture
+        const Material& material
     );
 
     // The HUD projection fits reference coordinates to the current aspect ratio.
@@ -101,7 +110,7 @@ public:
         ID3D12Resource* indexBuffer,
         uint32_t indexCount,
         uint32_t vertexCount,
-        D3D12_GPU_DESCRIPTOR_HANDLE texture
+        const Material& material
     );
 
 private:
@@ -158,6 +167,7 @@ private:
     int width, height;
     int frameIndex = 0;
     uint32_t rtvDescriptorSize = 0;
+    ComPtr<ID3D12Resource> whiteMap;
     uint32_t srvDescriptorSize = 0;
     uint32_t nextSrvIndex = 1;
 };

@@ -10,6 +10,94 @@ using TextureGen::fbm;
 
 namespace GameTextures {
 
+// Central differences wrap at the tile boundaries. The same relief drives
+// cavity shading and surface wear, so highlights follow the raised details.
+static SurfaceMaps relief(const std::vector<float>& h, int w, int height,
+                          float strength, float roughness, float metal) {
+    SurfaceMaps out{{{},w,height}, {{},w,height}};
+    out.normal.data.reserve(h.size());
+    out.orm.data.reserve(h.size());
+    auto at = [&](int x, int y) { return h[((y+height)%height)*w + (x+w)%w]; };
+    for (int y=0; y<height; ++y) for (int x=0; x<w; ++x) {
+        float dx = (at(x-1,y) - at(x+1,y)) * strength;
+        float dy = (at(x,y-1) - at(x,y+1)) * strength;
+        float scale = 127.5f / sqrtf(1 + dx*dx + dy*dy);
+        out.normal.data.push_back(rgba(int(128+dx*scale), int(128+dy*scale), int(128+scale)));
+        float wear = at(x,y)-0.5f;
+        out.orm.data.push_back(rgba(int(255+85*wear), int(255*(roughness-0.26f*wear)),
+                                    int(255*metal*(0.92f+0.25f*wear))));
+    }
+    return out;
+}
+
+SurfaceMaps barkMaps(const std::vector<uint32_t>& pixels, int width, int height) {
+    std::vector<float> h;
+    h.reserve(pixels.size());
+    for (uint32_t p : pixels)
+        h.push_back(((p & 255) + 2*((p>>8)&255) + ((p>>16)&255)) / 1020.f);
+    return relief(h, width, height, 3.2f, 0.79f, 0);
+}
+
+// Periodic value noise, with independent frequencies along the grain.
+static float tileNoise(float u, float v, int nx, int ny) {
+    float x = u*nx, y = v*ny;
+    int ix = int(x), iy = int(y);
+    auto sample = [&](int a, int b) { return hash2(a%nx, b%ny); };
+    auto smooth = [](float t) { return t*t*(3-2*t); };
+    float fx = smooth(x-ix), fy = smooth(y-iy);
+    return lerp(lerp(sample(ix,iy),sample(ix+1,iy),fx),
+                lerp(sample(ix,iy+1),sample(ix+1,iy+1),fx),fy);
+}
+
+SurfaceMaps surfaceMaps(Surface kind, Texture& color) {
+    const int w = color.width, height = color.height;
+    std::vector<float> h(color.data.size());
+    struct Finish { float strength, roughness, metal; };
+    const Finish finishes[] = {
+        {0.94f, 0.83f, 0},     // earth
+        {0.86f, 0.83f, 0},     // gravel
+        {1.15f, 0.83f, 0},     // concrete
+        {1.15f, 0.68f, 0},     // timber
+        {0.25f, 0.38f, 0.95f}, // steel
+        {1.85f, 0.51f, 0.65f}, // roof
+        {2.20f, 0.83f, 0}      // stone
+    };
+    const auto [strength, roughness, metal] = finishes[static_cast<size_t>(kind)];
+    for (int y=0; y<height; ++y) for (int x=0; x<w; ++x) {
+        const float u = float(x)/w, v = float(y)/height;
+        const float grain = hash2(x+72,y+19);
+        const float coarse = tileNoise(u,v,8,8);
+        const float fine = tileNoise(u,v,48,48);
+        float value = 0.3f*coarse + 0.4f*fine + 0.3f*grain;
+        switch (kind) {
+        case Surface::Earth:
+        case Surface::Steel:
+            break;
+        case Surface::Gravel:
+            value = 0.7f*tileNoise(u,v,82,82) + 0.3f*grain;
+            break;
+        case Surface::Timber:
+            value = 0.7f*tileNoise(u,v+0.018f*coarse,6,96) + 0.3f*grain;
+            break;
+        case Surface::Roof:
+            value = 0.35f*value + 0.325f*(1+cosf(75.398224f*u));
+            break;
+        case Surface::Stone:
+            value = 0.42f*coarse + 0.34f*fine + 0.24f*grain;
+            break;
+        case Surface::Concrete:
+            if (grain < 0.04f) value *= 0.4f;
+            break;
+        }
+        const int i = y*w+x;
+        h[i] = value;
+        const float tint = 1 + (value-0.5f)*(kind == Surface::Stone ? 0.9f : 0.44f);
+        uint32_t c = color.data[i];
+        color.data[i] = rgba(int((c&255)*tint),int(((c>>8)&255)*tint),int(((c>>16)&255)*tint));
+    }
+    return relief(h,w,height,strength,roughness,metal);
+}
+
 Texture generateGrass(int size) {
     Texture tex;
     tex.width = tex.height = size;

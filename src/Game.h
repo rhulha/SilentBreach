@@ -139,7 +139,6 @@ private:
     int fpsFrames = 0, fps = 0;
 
     std::vector<Mesh> enemyParts;          // shared index buffers/textures per model mesh
-    std::vector<ID3D12Resource*> enemyTextures;
     std::vector<std::vector<ID3D12Resource*>> enemyVertexBuffers; // [enemy][part] dynamic VBs, re-skinned per enemy
     std::vector<Enemy> enemies;            // per-enemy AI state
     SkinnedModel enemyModel;               // source geometry + skeleton + animations

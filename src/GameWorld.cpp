@@ -1,6 +1,7 @@
 // The first playable encounter: two approaches, waist-high perimeter cover,
 // an enclosed production shed, and a reachable shutdown console.
 #include "Game.h"
+#include "GameTextures.h"
 #include <array>
 #include <cmath>
 #include <string>
@@ -18,8 +19,13 @@ void appendSolidBox(Geometry& mesh, WorldBox box) {
     const Face faces[] = {{4,5,6,7,{0,1,0}}, {3,2,1,0,{0,-1,0}},
                           {7,6,2,3,{0,0,1}}, {5,4,0,1,{0,0,-1}},
                           {6,5,1,2,{1,0,0}}, {4,7,3,0,{-1,0,0}}};
-    const XMFLOAT2 uv[] = {{0,0},{1,0},{1,1},{0,1}};
+    // Tile every two metres regardless of wall length.
+    auto edge = [&](int a, int b) {
+        return 0.5f * XMVectorGetX(XMVector3Length(XMLoadFloat3(&corners[a])-XMLoadFloat3(&corners[b])));
+    };
     for (const Face& face : faces) {
+        float u = edge(face.a,face.b), v = edge(face.b,face.c);
+        const XMFLOAT2 uv[] = {{0,0},{u,0},{u,v},{0,v}};
         const int ids[] = {face.a,face.b,face.c,face.d};
         const uint32_t base = uint32_t(mesh.vertices.size());
         for (int i = 0; i < 4; ++i) mesh.vertices.push_back({corners[ids[i]],uv[i],face.normal});
@@ -35,15 +41,16 @@ void appendTank(Geometry& mesh, float x, float y, float z, float radius, float h
         const XMFLOAT3 p0 = {x+n0.x*radius,y,z+n0.z*radius};
         const XMFLOAT3 p1 = {x+n1.x*radius,y,z+n1.z*radius};
         uint32_t base = uint32_t(mesh.vertices.size());
-        mesh.vertices.push_back({p0,{0,1},n0});
-        mesh.vertices.push_back({p1,{1,1},n1});
-        mesh.vertices.push_back({{p1.x,y+height,p1.z},{1,0},n1});
-        mesh.vertices.push_back({{p0.x,y+height,p0.z},{0,0},n0});
+        float u0 = a*radius*0.5f, u1 = b*radius*0.5f;
+        mesh.vertices.push_back({p0,{u0,height*0.5f},n0});
+        mesh.vertices.push_back({p1,{u1,height*0.5f},n1});
+        mesh.vertices.push_back({{p1.x,y+height,p1.z},{u1,0},n1});
+        mesh.vertices.push_back({{p0.x,y+height,p0.z},{u0,0},n0});
         mesh.indices.insert(mesh.indices.end(), {base,base+1,base+2,base,base+2,base+3});
         base = uint32_t(mesh.vertices.size());
         mesh.vertices.push_back({{x,y+height,z},{0.5f,0.5f},{0,1,0}});
-        mesh.vertices.push_back({{p0.x,y+height,p0.z},{0,0},{0,1,0}});
-        mesh.vertices.push_back({{p1.x,y+height,p1.z},{1,0},{0,1,0}});
+        mesh.vertices.push_back({{p0.x,y+height,p0.z},{0.5f+0.5f*n0.x,0.5f+0.5f*n0.z},{0,1,0}});
+        mesh.vertices.push_back({{p1.x,y+height,p1.z},{0.5f+0.5f*n1.x,0.5f+0.5f*n1.z},{0,1,0}});
         mesh.indices.insert(mesh.indices.end(), {base,base+1,base+2});
     }
 }
@@ -130,10 +137,17 @@ void Game::createCamp() {
     for (int i = 0; i < 5; ++i)
         box(Concrete,1.2f+i*0.6f,1.0f,53.2f,1.65f+i*0.6f,1.22f,54.0f,false);
 
+    using GameTextures::Surface;
+    const Surface finishes[] = {Surface::Gravel, Surface::Concrete, Surface::Timber,
+                                Surface::Steel, Surface::Roof};
     for (size_t i = 0; i < geometry.size(); ++i) {
         Geometry& mesh = geometry[i];
-        if (!mesh.vertices.empty())
-            meshes.push_back(createMesh(renderer, mesh.vertices,mesh.indices,TextureGen::generateSolid(4,colors[i])));
+        if (mesh.vertices.empty()) continue;
+        Texture color = TextureGen::generateSolid(i <= Roof ? 256 : 4, colors[i]);
+        SurfaceMaps maps{};
+        if (i <= Roof) maps = GameTextures::surfaceMaps(finishes[i], color);
+        meshes.push_back(createMesh(renderer, mesh.vertices, mesh.indices, color,
+                                    Renderer::MipMode::Color, i <= Roof ? &maps : nullptr));
     }
     // World labels use the same font atlas as mission feedback.
     Geometry labels;

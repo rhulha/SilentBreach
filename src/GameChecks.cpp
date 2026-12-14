@@ -464,8 +464,20 @@ bool Game::runEncounterChecks(Window& window) {
         lodReady &= !full.empty() && full.size() == lod.size();
         for (size_t i = 0; i < std::min(full.size(), lod.size()); ++i)
             lodReady &= lod[i].indexCount < full[i].indexCount &&
-                        lod[i].textureSRV.ptr == full[i].textureSRV.ptr;
+                        lod[i].material.textures.ptr == full[i].material.textures.ptr;
     }
+    auto mapped = [](const Mesh& m) {
+        return m.normalMap && m.metallicRoughnessMap && m.material.surface.x > 0 &&
+               m.normalMap->GetDesc().MipLevels > 1 && m.metallicRoughnessMap->GetDesc().MipLevels > 1;
+    };
+    check(meshes.size() >= 7 && std::all_of(meshes.begin(), meshes.begin()+7, mapped),
+          "terrain, rocks and five camp finishes have mipmapped normal and material maps");
+    check(!vegetation[Palm].empty() && !vegetation[Ceiba].empty() &&
+          mapped(vegetation[Palm].front()) && mapped(vegetation[Ceiba].front()),
+          "both trunk types use bark relief");
+    check(!enemyParts.empty() && enemyParts.front().normalMap &&
+          enemyParts.front().material.surface.x > 0 && enemyParts.front().material.surface.z == 0,
+          "embedded glTF normal texture and nonmetallic factor reach the skinned material");
     check(mipReady, "terrain, grass and rainforest materials have complete GPU mip chains");
     check(lodReady, "reduced meshes use fewer triangles and share full-detail textures");
     check(plantStats.visible < plants.size() && plantStats.distant > 0 &&
@@ -540,6 +552,44 @@ bool Game::runEncounterChecks(Window& window) {
 
     world = originalWorld;
     resetEncounter();
+    // Hold the camera, simulation and sun fixed while changing a single
+    // material input. Compare patches away from the HUD and crosshair.
+    auto difference = [&](const char* a, const char* b) {
+        int changed = 0;
+        for (int y=0; y<10; ++y) for (int x=0; x<14; ++x) {
+            float u = 0.15f+x*0.05f, v = 0.25f+y*0.05f;
+            int first = brightness(a,u,v), second = brightness(b,u,v);
+            if (first < 0 || second < 0) return 0;
+            if (std::abs(first-second) >= 2) ++changed;
+        }
+        return changed;
+    };
+    playerAt(8, 29, 1.1f);
+    aimAt({8, heightmap.heightAt(8,26)+0.8f, 26});
+    capture("screenshots/materials-wall.bmp");
+    std::vector<XMFLOAT4> factors;
+    for (auto& m : meshes) {
+        factors.push_back(m.material.surface);
+        m.material.surface.x = 0;
+    }
+    capture("screenshots/materials-flat.bmp");
+    for (size_t i=0; i<meshes.size(); ++i) meshes[i].material.surface = factors[i];
+    check(difference("screenshots/materials-wall.bmp","screenshots/materials-flat.bmp") > 10,
+          "tangent-space normals change sunlit wall and ground shading");
+
+    playerAt(8, 37, 8.9f);
+    aimAt({8, heightmap.heightAt(8,50)+3.7f, 50});
+    capture("screenshots/materials-roof.bmp");
+    for (auto& m : meshes) m.material.surface.y = 0.35f;
+    capture("screenshots/materials-gloss.bmp");
+    for (size_t i=0; i<meshes.size(); ++i) meshes[i].material.surface = factors[i];
+    check(difference("screenshots/materials-roof.bmp","screenshots/materials-gloss.bmp") > 10,
+          "roughness changes the sun highlight on the metal roof");
+    for (auto& m : meshes) m.material.surface.z = 0;
+    capture("screenshots/materials-dielectric.bmp");
+    for (size_t i=0; i<meshes.size(); ++i) meshes[i].material.surface = factors[i];
+    check(difference("screenshots/materials-roof.bmp","screenshots/materials-dielectric.bmp") > 10,
+          "metallic channel changes roof reflectance at fixed roughness");
     playerAt(0, 0, 5);
     aimAt({30, heightmap.heightAt(30, 0), 0});
     capture("screenshots/forest-shadows.bmp");

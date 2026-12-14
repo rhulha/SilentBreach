@@ -25,9 +25,11 @@ struct SkinnedVertex {
 struct SkinnedMesh {
     std::vector<SkinnedVertex> vertices;
     std::vector<uint32_t> indices;
-    DirectX::XMFLOAT3 color = {0.8f, 0.8f, 0.8f}; // material base-color factor
+    DirectX::XMFLOAT3 color = {1, 1, 1}; // material base-color factor
     int skin = -1;
     int node = -1;                  // source node — its global transform places unskinned meshes
+    float alpha = 1, roughness = 1, metallic = 1, normalScale = 1, occlusionStrength = 1;
+    int normalImage = -1, metallicRoughnessImage = -1, occlusionImage = -1;
     int imageIndex = -1;            // base-color texture, index into SkinnedModel::images
 };
 
@@ -73,7 +75,7 @@ struct SkinnedModel {
     std::vector<GltfNode> nodes;
     std::vector<GltfSkin> skins;
     std::vector<GltfAnimation> animations;
-    std::vector<GltfImage> images; // decoded base-color textures
+    std::vector<GltfImage> images; // decoded material textures
     std::vector<int> roots;        // top-level scene nodes
 
     int findAnimation(const std::string& name) const;

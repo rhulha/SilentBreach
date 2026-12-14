@@ -58,6 +58,9 @@ Game::~Game() {
         if (m.vertexBuffer) resources.insert(m.vertexBuffer);
         if (m.indexBuffer) resources.insert(m.indexBuffer);
         if (m.texture) resources.insert(m.texture);
+        if (m.normalMap) resources.insert(m.normalMap);
+        if (m.metallicRoughnessMap) resources.insert(m.metallicRoughnessMap);
+        if (m.occlusionMap) resources.insert(m.occlusionMap);
     };
     for (const auto& m : meshes) collect(m);
     for (const auto& m : skyMeshes) collect(m);
@@ -67,7 +70,6 @@ Game::~Game() {
     for (const auto& m : hudMeshes) collect(m);
     collect(grassMesh); collect(flashMesh); collect(hudText); collect(hudPanels);
     for (const auto& parts : enemyVertexBuffers) for (auto* buffer : parts) if (buffer) resources.insert(buffer);
-    for (auto* texture : enemyTextures) if (texture) resources.insert(texture);
     for (auto* resource : resources) resource->Release();
 }
 
@@ -92,7 +94,7 @@ void Game::drawStaticWorld(bool shadowPass) {
     XMMATRIX identity = XMMatrixIdentity();
     for (Mesh& m : meshes) {
         if (m.vertexBuffer) {
-            renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV, identity);
+            renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.material, identity);
         }
     }
 
@@ -193,7 +195,7 @@ void Game::drawEnemies() {
         for (size_t j = 0; j < enemyParts.size(); j++) {
             Mesh& part = enemyParts[j];
             renderer.drawIndexed(enemyVertexBuffers[i][j], part.indexBuffer, part.indexCount,
-                                 part.vertexCount, part.textureSRV, model);
+                                 part.vertexCount, part.material, model);
         }
     }
 }
@@ -230,7 +232,7 @@ void Game::render(bool allowVsync) {
     drawStaticWorld(false);
     const XMMATRIX identity = XMMatrixIdentity();
     for (const Mesh& m : skyMeshes)
-        renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV, identity);
+        renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.material, identity);
 
     // Grass: only the clumps in view around the camera exist, rebuilt into one
     // dynamic buffer each frame and drawn as a single world-space batch.
@@ -261,11 +263,11 @@ void Game::render(bool allowVsync) {
     renderer.updateWeaponConstantBuffer(recoil * reload * aim, proj);
     for (const Mesh& part : weaponParts) {
         renderer.drawIndexedWeapon(part.vertexBuffer, part.indexBuffer,
-                                   part.indexCount, part.vertexCount, part.textureSRV);
+                                   part.indexCount, part.vertexCount, part.material);
     }
     if (flashTime > 0.0f) {
         renderer.drawIndexedWeapon(flashMesh.vertexBuffer, flashMesh.indexBuffer,
-                                   flashMesh.indexCount, flashMesh.vertexCount, flashMesh.textureSRV);
+                                   flashMesh.indexCount, flashMesh.vertexCount, flashMesh.material);
     }
 
     // HUD overlay (screen-space), drawn last so it sits on top of everything.
@@ -273,7 +275,7 @@ void Game::render(bool allowVsync) {
     const float relativeAspect = (renderer.getWidth() * 9.0f) / (renderer.getHeight() * 16.0f);
     renderer.updateHudConstantBuffer(std::min(1.0f, 1.0f/relativeAspect), std::min(1.0f, relativeAspect));
     for (Mesh& m : hudMeshes) {
-        renderer.drawIndexedHud(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV);
+        renderer.drawIndexedHud(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.material);
     }
     drawHudText(relativeAspect);
 

@@ -44,40 +44,15 @@ void Game::createEnemies() {
     float modelHeight = maxY - minY;
     enemyScale = modelHeight > 0.001f ? 2.2f / modelHeight : 1.0f;
 
-    auto pack = [](float r, float g, float b) {
-        auto c = [](float v) { return (uint32_t)std::clamp((int)(v * 255.0f), 0, 255); };
-        return c(r) | (c(g) << 8) | (c(b) << 16) | (255u << 24);
-    };
-
-    // Upload the decoded base-color textures once; parts share them by index.
-    std::vector<D3D12_GPU_DESCRIPTOR_HANDLE> imageSRVs(enemyModel.images.size());
-    std::vector<bool> imageValid(enemyModel.images.size(), false);
-    for (size_t i = 0; i < enemyModel.images.size(); i++) {
-        const GltfImage& im = enemyModel.images[i];
-        if (im.pixels.empty()) continue;
-        ID3D12Resource* tex = renderer.createTexture(im.pixels.data(), im.width, im.height).Detach();
-        enemyTextures.push_back(tex);
-        imageSRVs[i] = renderer.createTextureSRV(tex);
-        imageValid[i] = true;
-    }
-
-    // Shared per-mesh index buffer and texture; the vertex buffers are per
-    // ENEMY (created with each spawn below) so every instance can hold its
-    // own pose. Each part samples its material's base-color texture, or a
-    // solid base-color fallback.
+    // Animated instances share one material and index buffer per part.
+    ModelTextures textures;
     for (const SkinnedMesh& sm : enemyModel.meshes) {
         Mesh part;
         part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t)).Detach();
         part.vertexCount = (uint32_t)sm.vertices.size();
         part.indexCount = (uint32_t)sm.indices.size();
 
-        if (sm.imageIndex >= 0 && sm.imageIndex < (int)imageValid.size() && imageValid[sm.imageIndex]) {
-            part.textureSRV = imageSRVs[sm.imageIndex];
-        } else {
-            uint32_t solid = pack(sm.color.x, sm.color.y, sm.color.z);
-            part.texture = renderer.createTexture(&solid, 1, 1).Detach();
-            part.textureSRV = renderer.createTextureSRV(part.texture);
-        }
+        textures.bind(renderer, part, enemyModel, sm);
         enemyParts.push_back(part);
     }
 

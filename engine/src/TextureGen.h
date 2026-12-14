@@ -8,6 +8,11 @@ struct Texture {
     int width, height;
 };
 
+struct SurfaceMaps {
+    Texture normal;
+    Texture orm; // occlusion, roughness, metallic
+};
+
 namespace TextureGen {
     // Printable ASCII from space through underscore, in a 16 by 4 grid.
     // Shared with any text renderer so its UVs cannot drift from the atlas.

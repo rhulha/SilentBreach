@@ -8,35 +8,15 @@ Follow the compass toward the lab. Approach through the front gate or the wester
 
 Inside the lab, approach the marked POWER console and hold E for three seconds. Releasing E, leaving the console, or taking damage interrupts the shutdown. Both production shutdown and eliminating every guard are required to win; they can be completed in either order. Press Enter after success or death to retry.
 
-## Implemented
+## Current mission
 
-- Procedural 240 x 240 m rainforest with ceiba-style canopy trees, palms, heliconias, ferns, grass and directional shadows.
-- One authored compound with two entrances, solid cover, an enclosed lab, equipment and signs.
-- Six guards with independent animation, patrols, accumulating visual detection, hearing, investigation, last-known-position searches, body discovery and nearby warnings.
-- Shared collision for movement, bullets and sight, with terrain obstruction and grid navigation around obstacles.
-- Crouching, aimed semi-automatic pistol fire, head/body hit zones, ammunition/reload, and rear silent takedowns.
-- Enemy attacks with an aim delay, player damage/death, objective completion, pause and reset without rebuilding assets.
-- Objective checklist, lab compass, awareness meter, contextual prompts, hit/damage feedback and session overlays.
-- Recorded suppressed pistol sound plus simple synthesized footsteps, guard shots and interaction cues.
+- **World.** A 240 x 240 m rainforest surrounds one compound with two entrances, cover, an enclosed lab and a power console. Tree trunks and solid structures block movement and sight. Leaves and grass provide visual cover only.
+- **Guards.** Six guards patrol independently, investigate sounds and bodies, warn nearby guards and search the player's last known position. Each guard has an independent pose. The animated soldier model blends from the current pose into a one-shot fall.
+- **Stealth and objectives.** Crouching reduces noise and visibility. The HUD shows the lab bearing, objectives, ammunition, guard awareness and interaction prompts. You can pause, retry or finish the mission without reloading assets.
+- **Rendering.** Directional shadow maps cover the terrain, camp, vegetation and guards. Instanced plants use frustum culling and distance-based detail. Wind moves the grass, palm fronds and canopy leaves.
+- **Audio.** A looping [field recording from Chocó, Colombia](sounds/CREDITS.md) fades down inside the lab. Bird and frog calls, guard footsteps, alerts and gunfire use stereo panning and distance attenuation. Footsteps change between grass and gravel and become quieter when crouched.
 
-Foliage is visual; crouching reduces detection and noise, while solid geometry blocks sight. The encounter uses primitive buildings/equipment and simple death/takedown effects. Cast shadows, detailed weapon/attack animations, ambient soundscapes, additional missions and saved campaign progress remain future work.
-
-## Player weapon asset
-
-The player carries an original **Sable 12** suppressed pistol modeled in Blender, with a beveled slide, serrations, hollow trigger guard, stippled grip inserts, metal controls, raised sights and a cylindrical suppressor. The game loads `models/suppressed_pistol.glb`; eight material batches supply color and surface normals to the existing renderer. Recoil, reload, muzzle flash and aimed sights use the imported model.
-
-- Editable Blender source: `models/suppressed_pistol.blend`.
-- Studio preview: `models/previews/suppressed_pistol.png`.
-- Reproducible modeling/export script: `tools/create_pistol.py`.
-- Artist axes: Blender X right, Y muzzle-forward, Z up. Placement and sight/muzzle anchors are in `Game.h`.
-
-To regenerate the model and preview from PowerShell:
-
-```powershell
-& 'C:\Action\Steam\steamapps\common\Blender\blender.exe' --background --factory-startup --python tools\create_pistol.py
-```
-
-The `.blend` keeps individual parts and bevel modifiers editable. The GLB contains only the weapon, with modifiers applied and parts joined by material. Its geometry is a visual game prop.
+The camp still uses simple geometry. Body discovery triggers a local response. Camp-wide alarms, reinforcements, additional missions and saved progress are planned. See [GOAL.md](GOAL.md) for the design goals and [TODOS.txt](TODOS.txt) for the development order.
 
 ## Display
 
@@ -67,18 +47,44 @@ The camera, HUD and screenshots follow the actual render size. VSync starts enab
 
 Simulation stops when the window is unfocused. Pausing or finishing releases mouse capture.
 
-## Build
+## Build and run
 
-Requires Visual Studio 2022 with C++ tools and the Windows SDK. Open `DirectXFPS.sln`, select Debug or Release / x64, and build. Existing `build.bat` and `build-release.bat` scripts prompt interactively.
-
-From a Visual Studio Developer Command Prompt:
+Use Visual Studio 2022 with the Desktop development with C++ workload, the v143 toolset and the Windows SDK. Running the game requires a DirectX 12 graphics device. Open `DirectXFPS.sln` and build Debug or Release for x64, or run the following from the repository root in an x64 Developer Command Prompt.
 
 ```bat
-msbuild DirectXFPS.vcxproj /p:Configuration=Debug /p:Platform=x64 /m
-bin\Debug\DirectXFPS.exe
+msbuild DirectXFPS.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+pushd bin\Release
+start "" /wait DirectXFPS.exe
+popd
 ```
 
-Assets are copied beside the executable by the build. No external engine or package installation is needed; the model loader vendors cgltf and stb_image.
+The build copies `sounds` and the available `models/*.glb` files beside the executable. The engine includes cgltf and stb_image. Logs and the `screenshots` folder are written in the working directory. Use `DirectXFPS.exe --windowed` for a windowed launch.
+
+### Character and player models
+
+Check for these two generated assets before running the full self-test. Both are currently untracked in this workspace. The game has fallbacks for play, but the integration tests check the imported models.
+
+| Runtime asset | Used for | Fallback |
+| --- | --- | --- |
+| `models/soldier_animated.glb` | Guard locomotion and the blended Death clip | `models/soldier.glb` with a simpler fall |
+| `models/suppressed_pistol.glb` | The eight material parts of the Sable 12 first-person model | Primitive geometry |
+
+To regenerate missing assets, run the corresponding command from the repository root with Blender on your PATH. These scripts also write editable Blender files and previews. Back up any hand edits before regenerating, then rebuild to copy the exports.
+
+```bat
+blender --background --factory-startup --python tools/create_soldier_death.py
+blender --background --factory-startup --python tools/create_pistol.py
+```
+
+## Surface materials
+
+The forward renderer uses tangent-space normal maps and GGX specular highlights. It reconstructs the tangent frame from position and UV derivatives after skinning and wind deformation. Mirrored UVs preserve their handedness. Degenerate UVs fall back to the mesh normal. Authored glTF tangents are currently ignored.
+
+The GLB loader reads embedded images on `TEXCOORD_0`. It applies base color, normal scale, roughness, metallic and occlusion strength. Roughness uses green, metallic uses blue and occlusion uses red. Occlusion can share the metallic-roughness image or use a separate texture.
+
+The game derives palm and ceiba bark relief from the trunk textures. It generates normal and packed surface maps for terrain, trail stones, gravel, concrete, timber, steel and roofing. Trail stones are decorative and have no collision.
+
+For a visual check after `--self-test`, compare `materials-wall.bmp` with `materials-flat.bmp`. Compare `materials-roof.bmp` against `materials-gloss.bmp` and `materials-dielectric.bmp` to see the effects of roughness and metallic response separately.
 
 ## Vegetation
 
@@ -86,11 +92,11 @@ The four full-detail plant models and their reduced meshes live in `models/rainf
 
 Each species has a full model and a smaller `_lod.glb` mesh that shares the original textures. A plant switches detail based on its bounding sphere, camera distance and field of view. The switch back uses a closer threshold to prevent flicker. Grass uses one instanced draw with a separate distance fade.
 
-Gusts travel across the terrain and bend grass, palm fronds and canopy leaves in the vertex shader. Attachment points stay fixed. Motion pauses with the game or on focus loss. The cached sun pass covers terrain, buildings, trunks and understory. Moving crowns cast full-detail shadows in the dynamic pass. Grass receives shadows but does not cast them.
+Gusts travel across the terrain and bend grass, palm fronds and canopy leaves in the vertex shader. Attachment points stay fixed. Motion pauses with the game or on focus loss. The cached sun pass covers terrain, buildings, trunks and understory. Guards and moving crowns cast full-detail shadows in the dynamic pass. Grass receives shadows but does not cast them.
 
 The renderer generates mipmaps during loading and uses 8x anisotropic filtering. Foliage mipmaps weight leaf colors by opacity and adjust alpha coverage to keep thin leaves and grass visible. HUD textures and text atlases keep a single level. The self-test saves `canopy.bmp` and `canopy-pan.bmp` for inspecting foliage during a small camera turn.
 
-Press **F3** to see frame rate, visible plants, the subset using reduced detail, plant draws and triangles, and visible grass clumps. Plant counts and draws exclude grass and shadow passes. FPS uses a half-second sample of gameplay frame times.
+Press **F3** to see resolution, VSync status, frame rate, visible plants, the subset using reduced detail, plant draws and triangles, and visible grass clumps. Plant counts and draws exclude grass and shadow passes. FPS uses a half-second sample of gameplay frame times.
 
 ### Repeating the vegetation benchmark
 
@@ -107,21 +113,34 @@ The benchmark warms up each view for 10 frames and records 120 more. The CSV rep
 
 ## Verification
 
-Run `call .\test.bat` from a Visual Studio Developer Command Prompt in this folder (or `call .\test.bat Release` for Release). It builds the standalone collision/navigation checks, builds the game, and launches the actual encounter with `--self-test` in a hidden window. The integration checks cover guard perception/search/combat, real camp routes, headshots, blocked shots and takedowns, shutdown interruption, victory conditions, death and reset. Close the matching game executable before rebuilding it.
+Close the matching game executable first. From the repository root in an x64 Developer Command Prompt, run `call test.bat` for Debug or `call test.bat Release` for Release. This local script builds and runs the CPU collision and navigation tests, builds the game and launches the hidden DX12 encounter checks.
 
-The DX12 checks require a working graphics device and the game assets. Results are written to `bin/Debug/DirectXFPS_checks.log`; named review frames are saved in `bin/Debug/screenshots/encounter-*.bmp`. Normal play only captures a frame on F12.
+If `test.bat` is missing from a checkout, run the equivalent Release checks from the repository root. Stop if a command fails.
+
+```bat
+if not exist obj mkdir obj
+cl /nologo /std:c++20 /EHsc /O2 /Iengine\src tests\WorldCollisionTests.cpp engine\src\WorldCollision.cpp engine\src\Heightmap.cpp /Fo:obj\ /Fe:obj\WorldCollisionTests.exe
+obj\WorldCollisionTests.exe
+msbuild DirectXFPS.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+pushd bin\Release
+start "" /wait DirectXFPS.exe --self-test
+type DirectXFPS_checks.log
+popd
+```
+
+The encounter checks exercise guard behavior, navigation, mission flow, model loading, animation, spatial audio, vegetation, wind and shadows. Display checks verify fullscreen restoration and rendered frame dimensions at 4:3, ultrawide, 1080p and 4K.
+
+Look in `bin/Debug` or `bin/Release` for `DirectXFPS_checks.log` and the `screenshots` folder. Compare `rainforest-trail.bmp` with `rainforest-gust.bmp` for wind motion, or `native-fullscreen.bmp` with `restored.bmp` for display changes.
 
 ## Source layout
 
-- `Game.cpp`: scene initialization, rendering and resource cleanup.
-- `GamePlayer.cpp`: movement, weapon, takedown, interaction and mission flow.
-- `GameAI.cpp`: guard state transitions, hearing, combat and patrol reset.
-- `GameWorld.cpp`: lab and cover geometry.
-- `WorldCollision.cpp`: CPU collision, terrain ray tests and navigation.
-- `GameEnemies.cpp`: model loading and independent CPU skinning.
-- `GameHud.cpp`: mission HUD and overlays.
-- `GameChecks.cpp`, `tests/WorldCollisionTests.cpp`: integration and CPU checks.
-- `GameScene.cpp`, `Heightmap.cpp`, `TextureGen.cpp`: forest, weapon and procedural assets.
-- `Renderer.cpp`: DX12 resources and inline shaders used at runtime.
-
-The renderer uses textured forward shading, instanced vegetation, alpha-tested shadow maps, CPU skinning and synchronous frames. Multiple large areas will need profiling and further asset/rendering work.
+| Area | Files |
+| --- | --- |
+| Startup, input and display | `src/main.cpp`, `engine/src/Window.cpp`, `engine/src/Input.cpp` |
+| Scene setup, draw passes and vegetation batching | `src/Game.cpp`, `src/GameScene.cpp` |
+| Camp, terrain and collision | `src/GameWorld.cpp`, `engine/src/Heightmap.cpp`, `engine/src/WorldCollision.cpp` |
+| Player, objectives and HUD | `src/GamePlayer.cpp`, `src/GameHud.cpp` |
+| Guard behavior, animation and CPU skinning | `src/GameAI.cpp`, `src/GameEnemies.cpp`, `engine/src/ModelLoader.cpp` |
+| Soundscape, cues and XAudio2 playback | `src/GameAudio.cpp`, `engine/src/Audio.cpp` |
+| DX12 forward renderer, inline shaders and textures | `engine/src/Renderer.cpp`, `engine/src/TextureGen.cpp`, `src/GameTextures.cpp` |
+| Encounter checks, vegetation benchmark and CPU tests | `src/GameChecks.cpp`, `tests/WorldCollisionTests.cpp` |

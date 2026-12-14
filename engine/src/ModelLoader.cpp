@@ -210,7 +210,7 @@ bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
         out.animations.push_back(std::move(ga));
     }
 
-    // Decode embedded base-color textures with stb_image (RGBA).
+    // Decode embedded material textures with stb_image (RGBA).
     out.images.resize(data->images_count);
     for (cgltf_size i = 0; i < data->images_count; i++) {
         const cgltf_image& img = data->images[i];
@@ -271,11 +271,22 @@ bool loadSkinnedGlb(const std::string& relativePath, SkinnedModel& out) {
                     sm.indices[i] = (uint32_t)cgltf_accessor_read_index(prim.indices, i);
             }
 
-            if (prim.material && prim.material->has_pbr_metallic_roughness) {
+            if (prim.material) {
+                auto image = [&](const cgltf_texture_view& view) {
+                    if (view.texcoord != 0 || !view.texture || !view.texture->image) return -1;
+                    return int(view.texture->image - data->images);
+                };
+                sm.normalImage = image(prim.material->normal_texture);
+                sm.normalScale = prim.material->normal_texture.scale;
+                sm.occlusionImage = image(prim.material->occlusion_texture);
+                sm.occlusionStrength = prim.material->occlusion_texture.scale;
                 const cgltf_pbr_metallic_roughness& pbr = prim.material->pbr_metallic_roughness;
                 sm.color = {pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]};
-                const cgltf_texture* tex = pbr.base_color_texture.texture;
-                if (tex && tex->image) sm.imageIndex = (int)(tex->image - data->images);
+                sm.alpha = pbr.base_color_factor[3];
+                sm.imageIndex = image(pbr.base_color_texture);
+                sm.metallicRoughnessImage = image(pbr.metallic_roughness_texture);
+                sm.metallic = pbr.metallic_factor;
+                sm.roughness = pbr.roughness_factor;
             }
             out.meshes.push_back(std::move(sm));
         }

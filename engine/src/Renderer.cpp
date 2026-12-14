@@ -212,7 +212,7 @@ void Renderer::createCommandList() {
 
     D3D12_DESCRIPTOR_HEAP_DESC srvHeapDesc = {};
     srvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    srvHeapDesc.NumDescriptors = 256;
+    srvHeapDesc.NumDescriptors = 5 + 256*4; // three CBVs, two shadow maps, 256 materials
     srvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     hr = device->CreateDescriptorHeap(&srvHeapDesc, IID_PPV_ARGS(&srvHeap));
     if (FAILED(hr)) {
@@ -333,14 +333,14 @@ void Renderer::createRootSignature() {
     ranges[0].BaseShaderRegister = 0;
 
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[1].NumDescriptors = 1;
+    ranges[1].NumDescriptors = 4;
     ranges[1].BaseShaderRegister = 0;
 
     ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     ranges[2].NumDescriptors = 2;
-    ranges[2].BaseShaderRegister = 1;
+    ranges[2].BaseShaderRegister = 4;
 
-    D3D12_ROOT_PARAMETER params[4] = {};
+    D3D12_ROOT_PARAMETER params[5] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[0].DescriptorTable.NumDescriptorRanges = 1;
     params[0].DescriptorTable.pDescriptorRanges = &ranges[0];
@@ -360,6 +360,10 @@ void Renderer::createRootSignature() {
 
     params[3] = params[1];
     params[3].DescriptorTable.pDescriptorRanges = &ranges[2];
+
+    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[4].Constants = {2, 0, 8};
+    params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
     auto& sampler = samplers[0];
@@ -384,7 +388,7 @@ void Renderer::createRootSignature() {
     comparison.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
 
     D3D12_ROOT_SIGNATURE_DESC desc = {};
-    desc.NumParameters = 4;
+    desc.NumParameters = 5;
     desc.pParameters = params;
     desc.NumStaticSamplers = 2;
     desc.pStaticSamplers = samplers;
@@ -415,6 +419,8 @@ struct VS_OUTPUT {
     float3 normal : NORMAL;     // world space; zero length = draw unlit
     float viewDist : TEXCOORD1; // view-space depth, drives the distance fog
     float4 lightPos : TEXCOORD2;
+    float3 worldPos : TEXCOORD3;
+    float3 toEye : TEXCOORD4;
 };
 )";
     const std::string vsCode = shared + R"(
@@ -501,7 +507,9 @@ VS_OUTPUT main(VS_INPUT input) {
     float3 tilt;
     float4 pos = worldPosition(input, world, tilt);
     output.lightPos = mul(pos, lightViewProjection);
+    output.worldPos = pos.xyz;
     pos = mul(pos, view);
+    output.toEye = mul((float3x3)view, -pos.xyz);
     output.viewDist = length(pos.xyz); // radial, so the fog cut is view-angle independent
     pos = mul(pos, projection);
     output.position = pos;
@@ -519,12 +527,19 @@ VS_OUTPUT main(VS_INPUT input) {
     const std::string psCode = shared + R"(
 Texture2D mainTex : register(t0);
 SamplerState mainSampler : register(s0);
-Texture2D<float> staticDepth : register(t1);
-Texture2D<float> dynamicDepth : register(t2);
+Texture2D normalTex : register(t1);
+Texture2D mrTex : register(t2);
+Texture2D occlusionTex : register(t3);
+Texture2D<float> staticDepth : register(t4);
+Texture2D<float> dynamicDepth : register(t5);
+cbuffer MaterialBuffer : register(b2) {
+    float4 baseColor;
+    float4 surface;
+};
 SamplerComparisonState depthSampler : register(s1);
 
 float4 sampleCutout(float2 uv) {
-    float4 color = mainTex.Sample(mainSampler, uv);
+    float4 color = mainTex.Sample(mainSampler, uv) * baseColor;
     clip(color.a - 0.4f);
     return color;
 }
@@ -558,18 +573,58 @@ static const float3 SKY_AMBIENT = float3(0.50f, 0.55f, 0.62f);
 static const float3 GROUND_AMBIENT = float3(0.34f, 0.38f, 0.30f);
 static const float3 FOG_COLOR = float3(0.70f, 0.82f, 0.93f); // pale horizon blue
 
+// Recover the tangent frame from the final deformed triangle. Preserve
+// mirrored UV handedness and fall back to the geometric normal at singularities.
+float3 mappedNormal(VS_OUTPUT input, float3 n) {
+    float3 dx = ddx(input.worldPos), dy = ddy(input.worldPos);
+    float2 du = ddx(input.uv), dv = ddy(input.uv);
+    float det = du.x * dv.y - du.y * dv.x;
+    float3 t = (dx * dv.y - dy * du.y) * sign(det);
+    float3 b = (dy * du.x - dx * dv.x) * sign(det);
+    t -= n * dot(n, t);
+    if (abs(det) < 1e-12 || dot(t,t) < 1e-20) return n;
+    t = normalize(t);
+    float3 crossNT = cross(n,t);
+    b = crossNT * (dot(crossNT,b) < 0 ? -1 : 1);
+    float3 m = normalTex.SampleGrad(mainSampler, input.uv, du, dv).xyz * 2 - 1;
+    m.xy *= surface.x;
+    return normalize(t * m.x + b * m.y + n * max(0.001, m.z));
+}
+
+// GGX distribution, Smith visibility and Schlick Fresnel for the directional sun.
+float3 shadeSurface(VS_OUTPUT input, float3 n, float3 color) {
+    if (surface.x != 0) n = mappedNormal(input, n);
+    float2 rm = saturate(mrTex.Sample(mainSampler, input.uv).gb * surface.yz);
+    float ao = 1;
+    if (surface.w > 0) ao = lerp(1, occlusionTex.Sample(mainSampler, input.uv).r, surface.w);
+    float3 ambient = lerp(GROUND_AMBIENT, SKY_AMBIENT, n.y * 0.5 + 0.5);
+    float3 light = sunDirection.xyz;
+    float3 v = normalize(input.toEye);
+    float3 h = normalize(v + light);
+    float nl = saturate(dot(n, light)), nv = max(0.001, saturate(dot(n,v)));
+    float nh = saturate(dot(n,h)), vh = saturate(dot(v,h));
+    float alpha = max(0.045, rm.x * rm.x);
+    float a2 = alpha * alpha;
+    float d = nh * nh * (a2 - 1) + 1;
+    float distribution = a2 / (3.141593 * d * d);
+    float visibility = 0.5 / max(0.001, nl * sqrt(nv*nv*(1-a2)+a2) + nv * sqrt(nl*nl*(1-a2)+a2));
+    // The existing color textures and UNORM target are display encoded.
+    float3 albedo = color * color;
+    float3 f0 = lerp(float3(0.04,0.04,0.04), albedo, rm.y);
+    float3 fresnel = f0 + (1 - f0) * pow(1 - vh, 5);
+    float3 specular = distribution * visibility * fresnel;
+    float3 diffuse = albedo * (1 - rm.y) * (1 - fresnel);
+    float sun = nl * (sunDirection.w > 0 ? 1 : sunlight(input.lightPos.xyz));
+    float3 indirect = albedo * ambient * ambient * ao;
+    return sqrt(indirect + SUN_COLOR * sun * (diffuse + specular));
+}
+
 float4 main(VS_OUTPUT input) : SV_TARGET {
     float4 color = sampleCutout(input.uv);
-
-    // Directional sun + hemispheric ambient. Meshes built without normals
-    // (sky, weapon, flash, HUD) stay fullbright.
     float3 lit = color.rgb;
     float nlen = length(input.normal);
-    if (nlen > 0.001f) {
-        float3 n = input.normal / nlen;
-        float3 ambient = lerp(GROUND_AMBIENT, SKY_AMBIENT, n.y * 0.5f + 0.5f);
-        lit *= ambient + SUN_COLOR * saturate(dot(n, sunDirection.xyz)) * sunlight(input.lightPos.xyz);
-    }
+    if (nlen > 0.001 && dot(sunDirection.xyz,sunDirection.xyz) > 0)
+        lit = shadeSurface(input, input.normal / nlen, color.rgb);
 
     // Distance fog for world geometry; the sky sits at 600m+ and is exempt
     // (it IS the backdrop the fog fades toward).
@@ -753,6 +808,8 @@ void Renderer::updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& 
     if (!weaponConstantBuffer) return;
 
     ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection)};
+    // View-space models use a fixed key light and no world shadow coordinates.
+    cb.sunDirection = {-0.48f, 0.8f, -0.36f, 1};
     void* ptr;
     weaponConstantBuffer->Map(0, nullptr, &ptr);
     memcpy(ptr, &cb, sizeof(cb));
@@ -1140,22 +1197,30 @@ ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidt
     return texture;
 }
 
-D3D12_GPU_DESCRIPTOR_HANDLE Renderer::createTextureSRV(ID3D12Resource* texture) {
-    D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle = srvHeap->GetCPUDescriptorHandleForHeapStart();
-    cpuHandle.ptr += nextSrvIndex * srvDescriptorSize;
-
-    device->CreateShaderResourceView(texture, nullptr, cpuHandle);
-
-    D3D12_GPU_DESCRIPTOR_HANDLE gpuHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
-    gpuHandle.ptr += nextSrvIndex * srvDescriptorSize;
-    nextSrvIndex++;
-
-    return gpuHandle;
+Material Renderer::createMaterial(ID3D12Resource* base, ID3D12Resource* normal,
+                                  ID3D12Resource* metallicRoughness, ID3D12Resource* occlusion) {
+    if (nextSrvIndex + 4 > srvHeap->GetDesc().NumDescriptors)
+        throw std::runtime_error("Material descriptor heap exhausted");
+    if (!whiteMap) {
+        const uint32_t white = 0xffffffff;
+        whiteMap = createTexture(&white, 1, 1);
+    }
+    Material material;
+    material.textures = srvHeap->GetGPUDescriptorHandleForHeapStart();
+    material.textures.ptr += nextSrvIndex * srvDescriptorSize;
+    for (auto* resource : {base, normal, metallicRoughness, occlusion}) {
+        auto slot = srvHeap->GetCPUDescriptorHandleForHeapStart();
+        slot.ptr += nextSrvIndex++ * srvDescriptorSize;
+        device->CreateShaderResourceView(resource ? resource : whiteMap.Get(), nullptr, slot);
+    }
+    material.surface = {normal ? 1.f : 0.f, metallicRoughness ? 1.f : 0.88f,
+                        metallicRoughness ? 1.f : 0.f, occlusion ? 1.f : 0.f};
+    return material;
 }
 
 static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* vertexBuffer,
                        ID3D12Resource* indexBuffer, uint32_t indexCount, uint32_t vertexCount,
-                       D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle, D3D12_GPU_DESCRIPTOR_HANDLE texture,
+                       D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle, const Material& material,
                        const XMMATRIX* model, UINT first = 0, UINT count = 1) {
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
     vbv.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
@@ -1172,7 +1237,9 @@ static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* v
     commandList->IASetIndexBuffer(&ibv);
 
     commandList->SetGraphicsRootDescriptorTable(0, cbvHandle);
-    commandList->SetGraphicsRootDescriptorTable(1, texture);
+    commandList->SetGraphicsRootDescriptorTable(1, material.textures);
+    commandList->SetGraphicsRoot32BitConstants(4, 4, &material.baseColor, 0);
+    commandList->SetGraphicsRoot32BitConstants(4, 4, &material.surface, 4);
     if (model) {
         XMMATRIX modelT = XMMatrixTranspose(*model);
         commandList->SetGraphicsRoot32BitConstants(2, 16, &modelT, 0);
@@ -1191,7 +1258,7 @@ void Renderer::drawInstances(const Mesh& mesh, uint32_t first, uint32_t count, W
     static_assert(sizeof(WindMotion) == 4*sizeof(float));
     commandList->SetGraphicsRoot32BitConstants(2, 4, &wind, 0);
     recordDraw(commandList.Get(), mesh.vertexBuffer, mesh.indexBuffer, mesh.indexCount, mesh.vertexCount,
-               srvHeap->GetGPUDescriptorHandleForHeapStart(), mesh.textureSRV, nullptr, first, count);
+               srvHeap->GetGPUDescriptorHandleForHeapStart(), mesh.material, nullptr, first, count);
 }
 
 void Renderer::endInstances() {
@@ -1199,24 +1266,24 @@ void Renderer::endInstances() {
 }
 
 void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                           uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture,
+                           uint32_t indexCount, uint32_t vertexCount, const Material& material,
                            const XMMATRIX& model) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, &model);
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, material, &model);
 }
 
 void Renderer::drawIndexedWeapon(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                                 uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+                                 uint32_t indexCount, uint32_t vertexCount, const Material& material) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     cbvHandle.ptr += srvDescriptorSize;
     const auto identity = XMMatrixIdentity();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, &identity);
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, material, &identity);
 }
 
 void Renderer::drawIndexedHud(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                              uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
+                              uint32_t indexCount, uint32_t vertexCount, const Material& material) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     cbvHandle.ptr += 2 * srvDescriptorSize;
     const auto identity = XMMatrixIdentity();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, &identity);
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, material, &identity);
 }
