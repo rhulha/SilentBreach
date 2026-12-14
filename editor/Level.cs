@@ -12,6 +12,18 @@ sealed class Level {
     public List<PointF> Guards=new List<PointF>();
 
     public Level() { for(int i=0;i<Height.Length;i++) Height[i]=128; }
+    public void HeightFromSurface() {
+        // Each height vertex sits between four surface pixels. Average their
+        // heights to soften boundaries, repeating edge pixels at the map limits.
+        byte[] values={128,128,96,144}; // grass, road, water, stone
+        for(int y=0;y<H;y++) for(int x=0;x<H;x++) {
+            int left=Math.Max(0,2*x-1), right=Math.Min(S-1,2*x);
+            int top=Math.Max(0,2*y-1)*S, bottom=Math.Min(S-1,2*y)*S;
+            Height[y*H+x]=(byte)((values[Ground[top+left]]+values[Ground[top+right]]+
+                                  values[Ground[bottom+left]]+values[Ground[bottom+right]])/4);
+        }
+    }
+
     public Level Copy() {
         var c=(Level)MemberwiseClone();
         c.Height=(byte[])Height.Clone();

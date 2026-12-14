@@ -132,9 +132,10 @@ sealed class Editor : Form {
         Button(g,w-88,15,68,"Play",Play,true);
 
         int half=w/2;
-        Label(g,"01    HEIGHT",bold,pale,20,74,130,34);
-        Button(g,150,74,102,"+  Lighten",()=>raise=true,raise);
-        Button(g,258,74,102,"-  Darken",()=>raise=false,!raise);
+        Label(g,"01    HEIGHT",bold,pale,20,74,105,34);
+        Button(g,126,74,96,"+  Lighten",()=>raise=true,raise);
+        Button(g,228,74,96,"-  Darken",()=>raise=false,!raise);
+        Button(g,330,74,160,"Height from surface",HeightFromSurface);
         Slider(g,0,20,118,half-44,"Strength",strength,100,"%");
         Label(g,"02    SURFACE",bold,pale,half+10,74,122,34);
         int cell=Math.Min(106,(half-142)/4);
@@ -228,10 +229,27 @@ sealed class Editor : Form {
             previous.Y+(p.Y-previous.Y)*i/count),false);
         previous=p;
     }
+    void HeightFromSurface() {
+        var next=map.Copy();
+        next.HeightFromSurface();
+        if(map.Height.SequenceEqual(next.Height)) {
+            status="Height already matches the surface.";
+            return;
+        }
+        Remember(map);
+        map=next;
+        dirtyImages=true;
+        status="Height initialized from surface. Ctrl+Z to undo.";
+    }
+    void Remember(Level previousMap) {
+        undo.Add(previousMap);
+        redo.Clear();
+        if(undo.Count>60) undo.RemoveAt(0);
+    }
     void EndStroke() {
         if(before!=null) {
-            undo.Add(before); before=null; redo.Clear();
-            if(undo.Count>60) undo.RemoveAt(0);
+            Remember(before);
+            before=null;
         }
         slider=side=-1; Capture=false;
     }
@@ -349,6 +367,30 @@ sealed class Editor : Form {
             b.Save(Path.Combine(dir,"editor.png"),ImageFormat.Png);
         }
         map.Save(Path.Combine(dir,"example.sbl"));
+        var original=map;
+        var generate=new Point(410,90);
+        Drag(generate,generate);
+        if(map==original || !map.Ground.SequenceEqual(original.Ground) ||
+           map.Spawn!=original.Spawn || map.Camp!=original.Camp || !map.Guards.SequenceEqual(original.Guards))
+            throw new Exception("Surface conversion changed placements or paint");
+        map.Save(Path.Combine(dir,"generated.sbl"));
+        using(var b=new Bitmap(Width,Height)) {
+            DrawToBitmap(b,new Rectangle(0,0,Width,Height));
+            b.Save(Path.Combine(dir,"generated.png"),ImageFormat.Png);
+        }
+        var generated=map;
+        Drag(generate,generate);
+        History(undo,redo);
+        if(map!=original) throw new Exception("Height undo");
+        History(redo,undo);
+        if(map!=generated) throw new Exception("Height redo");
+        var sample=new Level();
+        for(int i=0;i<Level.S*Level.S;i++)
+            sample.Ground[i]=(byte)((i%Level.S)/128+2*((i/Level.S)/128));
+        sample.HeightFromSurface();
+        if(sample.Height[0]!=128 || sample.Height[128]!=128 || sample.Height[128*129]!=96 ||
+           sample.Height[129*129-1]!=144 || sample.Height[64*129+64]!=124)
+            throw new Exception("Height mapping or edge alignment");
         Reset(new Level(),null);
         PointF p=new PointF(0,0);
         int mid=Level.H*64+64;

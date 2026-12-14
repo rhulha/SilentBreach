@@ -10,6 +10,7 @@ Both views cover the same 240 m square with north at the top.
 
 - On the left, **Lighten** raises terrain and **Darken** lowers it. The round brush fades toward its edge. Strength controls the height change per stroke. Right-click reverses the tool.
 - On the right, choose grass (green), road (brown), water (blue) or stone (grey). Drag to paint. Water is a walkable surface material. Trees and grass grow on green areas.
+- **Height from surface** replaces the left map using the current surface colors. Grass and road stay at normal height, water sits about 3 m lower and stone about 1.5 m higher. Edges blend where surfaces meet. Press Ctrl+Z to restore the previous heights. Further painting is independent until you click the button again.
 - **Radius** and the mouse wheel change brush size in metres.
 - Choose **Soldier** and click or drag on the right map to place up to 30 soldiers. **Player spawn** moves the single start point. **Compound** moves or places one optional camp. Its outline shows the yard and lab. Erase or right-click with an instance tool to remove soldiers and compound centres. The spawn always stays on the map. Select **Floor** to resume surface painting.
 - **Undo** and **Redo** work per stroke (Ctrl+Z and Ctrl+Y). **Save** (Ctrl+S), **Save as** (Ctrl+Shift+S) and **Load** (Ctrl+O) use a single versioned `.sbl` file with a 129 x 129 grayscale height grid, a 256 x 256 surface grid and all placements.
