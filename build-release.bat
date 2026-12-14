@@ -47,10 +47,7 @@ echo Executable: bin\Release\DirectXFPS.exe
 echo.
 
 REM Ask to run
-set /p RUN="Run now? (y/n) "
-if /i "!RUN!"=="y" (
-    echo.
-    bin\Release\DirectXFPS.exe
-)
+echo Running now...
+bin\Release\DirectXFPS.exe
 
 endlocal
