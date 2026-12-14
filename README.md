@@ -79,6 +79,8 @@ The four full-detail plant models and their reduced meshes live in `models/rainf
 
 Each species has a full model and a smaller `_lod.glb` mesh that shares the original textures. A plant switches detail based on its bounding sphere, camera distance and field of view. The switch back uses a closer threshold to prevent flicker. The cached sun pass always uses full detail. Grass uses one instanced draw with a separate distance fade.
 
+The renderer generates mipmaps during loading and uses 8x anisotropic filtering. Foliage mipmaps weight leaf colors by opacity and adjust alpha coverage to keep thin leaves and grass visible. HUD textures and text atlases keep a single level. The self-test saves `canopy.bmp` and `canopy-pan.bmp` for inspecting foliage during a small camera turn.
+
 Press **F3** to see frame rate, visible plants, the subset using reduced detail, plant draws and triangles, and visible grass clumps. Plant counts and draws exclude grass and shadow passes. FPS uses a half-second sample of gameplay frame times.
 
 ### Repeating the vegetation benchmark

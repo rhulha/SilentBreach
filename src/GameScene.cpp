@@ -111,7 +111,7 @@ void Game::createGrass() {
     grassMesh = createMesh(renderer, {
         {{-1,0,0},{0,1},up}, {{1,0,0},{1,1},up}, {{1,1,0},{1,0},up}, {{-1,1,0},{0,0},up},
         {{0,0,-1},{0,1},up}, {{0,0,1},{1,1},up}, {{0,1,1},{1,0},up}, {{0,1,-1},{0,0},up}},
-        {0,1,2,0,2,3,4,5,6,4,6,7}, GameTextures::generateGrassBlade(128));
+        {0,1,2,0,2,3,4,5,6,4,6,7}, GameTextures::generateGrassBlade(128), Renderer::MipMode::Cutout);
     grassBuffer = renderer.createDynamicBuffer(kGrassMaxClumps * sizeof(XMFLOAT4X4));
     if (!grassBuffer) throw std::runtime_error("Cannot allocate grass instance buffer");
     grassTransforms.reserve(kGrassMaxClumps);
@@ -251,7 +251,7 @@ void Game::createTrees() {
             const auto& image = model.images[sm.imageIndex];
             if (image.pixels.empty() || sm.indices.empty()) continue;
             vegetation[kind].push_back(createMesh(renderer, full[mi], sm.indices,
-                Texture{image.pixels, image.width, image.height}));
+                Texture{image.pixels, image.width, image.height}, Renderer::MipMode::Cutout));
         }
 
         // The generator exports the same part order at both resolutions.

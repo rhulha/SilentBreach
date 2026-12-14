@@ -46,7 +46,9 @@ public:
 
     ComPtr<ID3D12Resource> createVertexBuffer(const void* data, size_t size);
     ComPtr<ID3D12Resource> createIndexBuffer(const void* data, size_t size);
-    ComPtr<ID3D12Resource> createTexture(const uint32_t* data, int width, int height);
+    enum class MipMode { None, Color, Cutout };
+    ComPtr<ID3D12Resource> createTexture(const uint32_t* data, int width, int height,
+                                         MipMode mode = MipMode::Color);
 
     // CPU-writable buffer for data rebuilt every frame (e.g. HUD text).
     ComPtr<ID3D12Resource> createDynamicBuffer(size_t byteSize);

@@ -82,7 +82,7 @@ void emitText(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices,
 
 void Game::createHud() {
     Texture font = TextureGen::generateFontAtlas();
-    hudText.texture = renderer.createTexture(font.data.data(), font.width, font.height).Detach();
+    hudText.texture = renderer.createTexture(font.data.data(), font.width, font.height, Renderer::MipMode::None).Detach();
     hudText.textureSRV = renderer.createTextureSRV(hudText.texture);
     hudText.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex)).Detach();
     hudText.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();
@@ -99,7 +99,7 @@ void Game::createHud() {
     for (int y = 0; y < palette.height; ++y)
         for (int x = 0; x < palette.width; ++x)
             palette.data[(size_t)y * palette.width + x] = colors[x / 4];
-    hudPanels.texture = renderer.createTexture(palette.data.data(), palette.width, palette.height).Detach();
+    hudPanels.texture = renderer.createTexture(palette.data.data(), palette.width, palette.height, Renderer::MipMode::None).Detach();
     hudPanels.textureSRV = renderer.createTextureSRV(hudPanels.texture);
     hudPanels.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex)).Detach();
     hudPanels.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();

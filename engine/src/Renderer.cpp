@@ -337,7 +337,8 @@ void Renderer::createRootSignature() {
 
     D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
     auto& sampler = samplers[0];
-    sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
+    sampler.Filter = D3D12_FILTER_ANISOTROPIC;
+    sampler.MaxAnisotropy = 8;
     sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -350,6 +351,7 @@ void Renderer::createRootSignature() {
     auto& comparison = samplers[1];
     comparison = sampler;
     comparison.ShaderRegister = 1;
+    comparison.MaxAnisotropy = 1;
     comparison.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
     comparison.AddressU = comparison.AddressV = comparison.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
     comparison.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
@@ -986,7 +988,12 @@ void Renderer::updateDynamicBuffer(ID3D12Resource* buffer, const void* data, siz
     }
 }
 
-ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidth, int texHeight) {
+ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidth, int texHeight, MipMode mode) {
+    if (!data || texWidth <= 0 || texHeight <= 0)
+        throw std::invalid_argument("Invalid texture dimensions or data");
+    std::vector<Texture> mips;
+    if (mode != MipMode::None)
+        mips = TextureGen::buildMipmaps(data, texWidth, texHeight, mode == MipMode::Cutout);
     LogToFile("createTexture: start");
     D3D12_RESOURCE_DESC desc = {};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
@@ -994,7 +1001,7 @@ ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidt
     desc.Width = texWidth;
     desc.Height = texHeight;
     desc.DepthOrArraySize = 1;
-    desc.MipLevels = 1;
+    desc.MipLevels = static_cast<UINT16>(1 + mips.size());
     desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     desc.SampleDesc.Count = 1;
     desc.SampleDesc.Quality = 0;
@@ -1019,65 +1026,44 @@ ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidt
     }
     LogToFile("createTexture: texture resource created");
 
-    size_t uploadSize = texWidth * texHeight * 4;
-    D3D12_RESOURCE_DESC uploadDesc = {};
-    uploadDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    uploadDesc.Alignment = 0;
-    uploadDesc.Width = uploadSize;
-    uploadDesc.Height = 1;
-    uploadDesc.DepthOrArraySize = 1;
-    uploadDesc.MipLevels = 1;
-    uploadDesc.Format = DXGI_FORMAT_UNKNOWN;
-    uploadDesc.SampleDesc.Count = 1;
-    uploadDesc.SampleDesc.Quality = 0;
-    uploadDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    uploadDesc.Flags = D3D12_RESOURCE_FLAG_NONE;
+    // D3D12 aligns each subresource offset and row pitch independently.
+    // The final row may have no trailing padding in the upload allocation.
+    std::vector<D3D12_PLACED_SUBRESOURCE_FOOTPRINT> layouts(desc.MipLevels);
+    UINT64 uploadSize = 0;
+    device->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, layouts.data(), nullptr, nullptr, &uploadSize);
+    auto uploadBuffer = createDynamicBuffer(uploadSize);
+    if (!uploadBuffer) throw std::runtime_error("Cannot allocate texture upload buffer");
 
-    D3D12_HEAP_PROPERTIES uploadHeap = {};
-    uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
-    uploadHeap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-    uploadHeap.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    uploadHeap.CreationNodeMask = 1;
-    uploadHeap.VisibleNodeMask = 1;
-
-    ComPtr<ID3D12Resource> uploadBuffer;
-    hr = device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &uploadDesc,
-                                    D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploadBuffer));
-    if (FAILED(hr)) {
-        LogToFile("ERROR: CreateCommittedResource for upload buffer failed");
-        throw std::runtime_error("CreateCommittedResource for upload buffer failed");
+    void* ptr = nullptr;
+    D3D12_RANGE noRead{};
+    if (FAILED(uploadBuffer->Map(0, &noRead, &ptr)))
+        throw std::runtime_error("Cannot map texture upload buffer");
+    for (UINT level = 0; level < desc.MipLevels; ++level) {
+        const auto& layout = layouts[level];
+        const auto& fp = layout.Footprint;
+        const uint32_t* pixels = level ? mips[level-1].data.data() : data;
+        auto* start = static_cast<BYTE*>(ptr) + layout.Offset;
+        for (UINT y = 0; y < fp.Height; ++y)
+            memcpy(start + size_t(y)*fp.RowPitch, pixels + size_t(y)*fp.Width, fp.Width*sizeof(uint32_t));
     }
-    LogToFile("createTexture: upload buffer created");
-
-    void* ptr;
-    uploadBuffer->Map(0, nullptr, &ptr);
-    memcpy(ptr, data, uploadSize);
     uploadBuffer->Unmap(0, nullptr);
-
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
-    UINT numRows = 0;
-    UINT64 rowSize = 0, totalSize = 0;
-    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &numRows, &rowSize, &totalSize);
 
     D3D12_TEXTURE_COPY_LOCATION src = {};
     src.pResource = uploadBuffer.Get();
     src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-    src.PlacedFootprint.Footprint.Format = desc.Format;
-    src.PlacedFootprint.Footprint.Width = texWidth;
-    src.PlacedFootprint.Footprint.Height = texHeight;
-    src.PlacedFootprint.Footprint.Depth = 1;
-    src.PlacedFootprint.Footprint.RowPitch = texWidth * 4;
-
     D3D12_TEXTURE_COPY_LOCATION dst = {};
     dst.pResource = texture.Get();
     dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-    dst.SubresourceIndex = 0;
-
-    commandList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    for (UINT level = 0; level < desc.MipLevels; ++level) {
+        src.PlacedFootprint = layouts[level];
+        dst.SubresourceIndex = level;
+        commandList->CopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+    }
 
     D3D12_RESOURCE_BARRIER barrier = {};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource = texture.Get();
+    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     commandList->ResourceBarrier(1, &barrier);

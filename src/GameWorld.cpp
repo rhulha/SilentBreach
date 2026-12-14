@@ -155,6 +155,6 @@ void Game::createCamp() {
     };
     label("LAB / 01",0.85f,3.05f,44.665f,0.52f);
     label("POWER",7.12f,1.99f,52.865f,0.31f);
-    meshes.push_back(createMesh(renderer, labels.vertices,labels.indices,TextureGen::generateFontAtlas()));
+    meshes.push_back(createMesh(renderer, labels.vertices,labels.indices,TextureGen::generateFontAtlas(), Renderer::MipMode::None));
     shutdownPoint = {8.0f,level+1.45f,51.0f};
 }

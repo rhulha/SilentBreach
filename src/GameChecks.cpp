@@ -1,6 +1,7 @@
 // --self-test runs these checks after the real game and renderer initialize.
 // The checks exercise the same mission, ballistics and AI methods as gameplay.
 #include "Game.h"
+#include "GameTextures.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -424,15 +425,46 @@ bool Game::runEncounterChecks() {
     capture("screenshots/encounter-approach.bmp");
     check(shadowStats.visible == plants.size() && shadowStats.draws == 6 && !shadowStats.distant,
           "cached shadows batch all full-detail plants including off-camera casters");
+    // A one-pixel-wide source exercises the last stages of rectangular chains.
+    const uint32_t strip[] = {0xff000000, 0xff000000, 0xff0000ff};
+    const auto tail = TextureGen::buildMipmaps(strip, 1, 3, false);
+    check(tail.size() == 1 && tail[0].width == 1 && tail[0].height == 1 &&
+          tail[0].data[0] == 0xff000055 && TextureGen::buildMipmaps(strip, 1, 1, false).empty(),
+          "mip chain includes odd edges and stops at one texel");
+    const uint32_t leaf[] = {0xff209040, 0x00ffffff, 0x00000000, 0xff209040};
+    const auto leafMip = TextureGen::buildMipmaps(leaf, 2, 2, true);
+    check(leafMip.size() == 1 && (leafMip[0].data[0] & 0x00ffffff) == 0x00209040,
+          "transparent texels do not tint the remaining leaf color");
+    const Texture blade = GameTextures::generateGrassBlade(128);
+    auto coverage = [](const Texture& image) {
+        const auto count = std::count_if(image.data.begin(), image.data.end(),
+            [](uint32_t p) { return (p >> 24) >= 102; });
+        return double(count) / image.data.size();
+    };
+    const auto grassLevels = TextureGen::buildMipmaps(blade.data.data(), blade.width, blade.height, true);
+    check(grassLevels.size() == 7 && std::abs(coverage(grassLevels[3]) - coverage(blade)) < 0.1,
+          "grass retains alpha-tested coverage at the 8x8 mip");
+    check(hudText.texture->GetDesc().MipLevels == 1 && hudPanels.texture->GetDesc().MipLevels == 1,
+          "HUD atlas and palette stay at native resolution");
+    auto completeChain = [](const Mesh& mesh) {
+        if (!mesh.texture) return false;
+        const auto desc = mesh.texture->GetDesc();
+        UINT levels = 1;
+        for (auto size = std::max<UINT64>(desc.Width, desc.Height); size > 1; size /= 2) ++levels;
+        return desc.MipLevels == levels;
+    };
+    bool mipReady = completeChain(grassMesh) && !meshes.empty() && completeChain(meshes.front());
     bool lodReady = true;
     for (size_t kind = 0; kind < PlantCount; ++kind) {
         const auto& full = vegetation[kind];
         const auto& lod = vegetation[kind + PlantCount];
+        mipReady &= std::all_of(full.begin(), full.end(), completeChain);
         lodReady &= !full.empty() && full.size() == lod.size();
         for (size_t i = 0; i < std::min(full.size(), lod.size()); ++i)
             lodReady &= lod[i].indexCount < full[i].indexCount &&
                         lod[i].textureSRV.ptr == full[i].textureSRV.ptr;
     }
+    check(mipReady, "terrain, grass and rainforest materials have complete GPU mip chains");
     check(lodReady, "reduced meshes use fewer triangles and share full-detail textures");
     check(plantStats.visible < plants.size() && plantStats.distant > 0 &&
           plantStats.distant < plantStats.visible && plantStats.draws > 0 && plantStats.draws <= 12,
@@ -512,6 +544,12 @@ bool Game::runEncounterChecks() {
     playerAt(0, 3);
     aimAt({-8, heightmap.heightAt(-8, 10) + 4, 10});
     capture("screenshots/rainforest-trail.bmp");
+    // A subpixel pan across the far canopy for comparing texture aliasing.
+    playerAt(0, 32, 3.5f);
+    camera.rotate(85.0f, 0);
+    capture("screenshots/canopy.bmp");
+    camera.rotate(0, 0.25f);
+    capture("screenshots/canopy-pan.bmp");
     resetEncounter();
     log << "RESULT: " << passed << " passed, " << failed << " failed.\n";
     return failed == 0;

@@ -17,4 +17,5 @@ struct Mesh {
 // Uploads static vertex/index data plus a texture. Must be called before
 // Renderer::finishInitialization, which executes the recorded uploads.
 Mesh createMesh(Renderer& renderer, const std::vector<Vertex>& verts,
-                const std::vector<uint32_t>& indices, const Texture& texture);
+                const std::vector<uint32_t>& indices, const Texture& texture,
+                Renderer::MipMode mode = Renderer::MipMode::Color);

@@ -33,6 +33,10 @@ namespace TextureGen {
     Texture generateSolid(int size, uint32_t color);
     Texture generateFontAtlas();
 
+    // Returns the levels below the source, largest to smallest. Alpha-tested
+    // textures keep approximately the same coverage at the shader cutoff.
+    std::vector<Texture> buildMipmaps(const uint32_t* pixels, int width, int height, bool cutout);
+
     // Box-average an RGBA image down until neither side exceeds maxDim.
     void downsampleToMax(std::vector<uint32_t>& px, int& w, int& h, int maxDim);
 }

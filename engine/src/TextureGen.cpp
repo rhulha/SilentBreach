@@ -1,5 +1,6 @@
 #include "TextureGen.h"
 #include <cmath>
+#include <array>
 #include <algorithm>
 
 namespace TextureGen {
@@ -80,6 +81,94 @@ Texture generateSolid(int size, uint32_t color) {
     tex.width = tex.height = size;
     tex.data.resize(size * size, color);
     return tex;
+}
+
+namespace {
+// Match clip(alpha - 0.4) in both the depth and color shaders.
+constexpr int alphaCutoff = 102;
+
+// Sample the bilinear footprint at quarter-texel offsets. A histogram keeps
+// the coverage search independent of texture size and accounts for wrap.
+void preserveCoverage(Texture& mip, double coverage) {
+    std::array<int, 256> histogram{};
+    const int w = mip.width, h = mip.height;
+    for (int y = 0; y < h; ++y) {
+        const auto* row = mip.data.data() + y*w;
+        const auto* next = mip.data.data() + ((y+1)%h)*w;
+        for (int x = 0; x < w; ++x) {
+            const int right = (x+1)%w;
+            const int a = row[x] >> 24, b = row[right] >> 24;
+            const int c = next[x] >> 24, d = next[right] >> 24;
+            ++histogram[(9*a + 3*b + 3*c + d + 8)/16];
+            ++histogram[(3*a + 9*b + c + 3*d + 8)/16];
+            ++histogram[(3*a + b + 9*c + 3*d + 8)/16];
+            ++histogram[(a + 3*b + 3*c + 9*d + 8)/16];
+        }
+    }
+
+    // Find the threshold closest to the source coverage. Prefer no change
+    // when several thresholds give the same result.
+    const double target = 4.0 * w * h * coverage;
+    int threshold = 256, count = 0;
+    double best = target;
+    for (int a = 255; a > 0; --a) {
+        count += histogram[a];
+        const double error = std::abs(count - target);
+        if (error < best || (error == best && std::abs(a-alphaCutoff) < std::abs(threshold-alphaCutoff))) {
+            best = error;
+            threshold = a;
+        }
+    }
+    if (threshold == alphaCutoff) return;
+    for (uint32_t& p : mip.data) {
+        const uint32_t alpha = std::min(255u, ((p >> 24) * alphaCutoff) / threshold);
+        p = (p & 0x00ffffffu) | (alpha << 24);
+    }
+}
+}
+
+std::vector<Texture> buildMipmaps(const uint32_t* pixels, int width, int height, bool cutout) {
+    std::vector<Texture> levels;
+    const size_t total = size_t(width) * height;
+    const size_t covered = cutout ? std::count_if(pixels, pixels + total,
+        [](uint32_t p) { return (p >> 24) >= alphaCutoff; }) : total;
+    while (width > 1 || height > 1) {
+        const int w = std::max(1, width/2), h = std::max(1, height/2);
+        Texture mip{std::vector<uint32_t>(size_t(w)*h), w, h};
+        for (int y = 0; y < h; ++y) {
+            const int y0 = y*height/h, y1 = (y+1)*height/h;
+            for (int x = 0; x < w; ++x) {
+                // Include the last row/column for odd and one-dimensional levels.
+                const int x0 = x*width/w, x1 = (x+1)*width/w;
+                uint32_t r = 0, g = 0, b = 0, alpha = 0;
+                for (int iy = y0; iy < y1; ++iy) {
+                    for (int ix = x0; ix < x1; ++ix) {
+                        const uint32_t p = pixels[iy*width + ix], a = p >> 24;
+                        const uint32_t weight = cutout ? a : 1;
+                        r += (p & 255) * weight;
+                        g += ((p >> 8) & 255) * weight;
+                        b += ((p >> 16) & 255) * weight;
+                        alpha += a;
+                    }
+                }
+                // Alpha-weighted RGB prevents dark transparent edges from
+                // bleeding into leaves. Keep the existing edge bleed in empty blocks.
+                const uint32_t samples = (x1-x0)*(y1-y0);
+                const uint32_t weight = cutout ? alpha : samples;
+                mip.data[y*w+x] = weight ? rgba((r+weight/2)/weight, (g+weight/2)/weight,
+                    (b+weight/2)/weight, (alpha+samples/2)/samples) : pixels[y0*width+x];
+            }
+        }
+        levels.push_back(std::move(mip));
+        pixels = levels.back().data.data();
+        width = w;
+        height = h;
+    }
+
+    // Correct only after building the chain so adjustment never compounds.
+    if (covered > 0 && covered < total)
+        for (auto& level : levels) preserveCoverage(level, double(covered) / total);
+    return levels;
 }
 
 void downsampleToMax(std::vector<uint32_t>& px, int& w, int& h, int maxDim) {
