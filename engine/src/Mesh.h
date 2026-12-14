@@ -3,15 +3,8 @@
 #include "TextureGen.h"
 #include <vector>
 
-// GPU-side mesh: raw resource pointers obtained via ComPtr::Detach(). The
-// owner releases them; nothing here manages lifetime.
 struct Mesh {
-    ID3D12Resource* vertexBuffer = nullptr;
-    ID3D12Resource* indexBuffer = nullptr;
-    ID3D12Resource* texture = nullptr;
-    ID3D12Resource* normalMap = nullptr;
-    ID3D12Resource* metallicRoughnessMap = nullptr;
-    ID3D12Resource* occlusionMap = nullptr;
+    ComPtr<ID3D12Resource> vertexBuffer, indexBuffer;
     Material material;
     uint32_t indexCount = 0;
     uint32_t vertexCount = 0;
@@ -20,12 +13,16 @@ struct Mesh {
 struct SkinnedMesh;
 struct SkinnedModel;
 
-// Per-model cache. The receiving meshes own the shared resources.
-struct ModelTextures {
-    std::vector<ID3D12Resource*> images;
-    void bind(Renderer& renderer, Mesh& mesh, const SkinnedModel& model,
-              const SkinnedMesh& part, Renderer::MipMode mode = Renderer::MipMode::Color,
-              const SurfaceMaps* fallback = nullptr);
+// Scoped to one import. Parts sharing a glTF image reuse the upload.
+class ModelTextures {
+public:
+    ModelTextures(Renderer& renderer, const SkinnedModel& model);
+    Material load(const SkinnedMesh& part, Renderer::MipMode mode = Renderer::MipMode::Color,
+                  const SurfaceMaps* fallback = nullptr);
+private:
+    Renderer& renderer;
+    const SkinnedModel& model;
+    std::vector<ComPtr<ID3D12Resource>> images;
 };
 
 // Record uploads before Renderer::finishInitialization.

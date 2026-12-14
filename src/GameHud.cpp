@@ -81,11 +81,15 @@ void emitText(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices,
 }
 
 void Game::createHud() {
-    Texture font = TextureGen::generateFontAtlas();
-    hudText.texture = renderer.createTexture(font.data.data(), font.width, font.height, Renderer::MipMode::None).Detach();
-    hudText.material = renderer.createMaterial(hudText.texture);
-    hudText.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex)).Detach();
-    hudText.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();
+    auto createLayer = [&](const Texture& atlas) {
+        Mesh layer;
+        layer.material = renderer.createMaterial({renderer.createTexture(
+            atlas.data.data(), atlas.width, atlas.height, Renderer::MipMode::None)});
+        layer.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex));
+        layer.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t));
+        return layer;
+    };
+    hudText = createLayer(TextureGen::generateFontAtlas());
 
     const uint32_t colors[ColorCount] = {
         rgba(17, 28, 29), rgba(5, 9, 10), rgba(238, 245, 228), rgba(147, 201, 119),
@@ -99,10 +103,7 @@ void Game::createHud() {
     for (int y = 0; y < palette.height; ++y)
         for (int x = 0; x < palette.width; ++x)
             palette.data[(size_t)y * palette.width + x] = colors[x / 4];
-    hudPanels.texture = renderer.createTexture(palette.data.data(), palette.width, palette.height, Renderer::MipMode::None).Detach();
-    hudPanels.material = renderer.createMaterial(hudPanels.texture);
-    hudPanels.vertexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 4 * sizeof(Vertex)).Detach();
-    hudPanels.indexBuffer = renderer.createDynamicBuffer(kHudMaxQuads * 6 * sizeof(uint32_t)).Detach();
+    hudPanels = createLayer(palette);
 }
 
 void Game::drawHudText(float relativeAspect) {
@@ -315,12 +316,11 @@ void Game::drawHudText(float relativeAspect) {
         if (indices.empty()) return;
         // A notification can never turn into an unchecked GPU-buffer write.
         if (vertices.size() > kHudMaxQuads * 4 || indices.size() > kHudMaxQuads * 6) return;
-        renderer.updateDynamicBuffer(mesh.vertexBuffer, vertices.data(), vertices.size() * sizeof(Vertex));
-        renderer.updateDynamicBuffer(mesh.indexBuffer, indices.data(), indices.size() * sizeof(uint32_t));
+        renderer.updateDynamicBuffer(mesh.vertexBuffer.Get(), vertices.data(), vertices.size() * sizeof(Vertex));
+        renderer.updateDynamicBuffer(mesh.indexBuffer.Get(), indices.data(), indices.size() * sizeof(uint32_t));
         mesh.vertexCount = (uint32_t)vertices.size();
         mesh.indexCount = (uint32_t)indices.size();
-        renderer.drawIndexedHud(mesh.vertexBuffer, mesh.indexBuffer, mesh.indexCount,
-                                mesh.vertexCount, mesh.material);
+        renderer.drawIndexedHud(mesh);
     };
     draw(hudPanels, panelVertices, panelIndices);
     draw(hudText, textVertices, textIndices);

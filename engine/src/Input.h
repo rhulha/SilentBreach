@@ -3,9 +3,6 @@
 
 class Input {
 public:
-    Input();
-    ~Input();
-
     void registerWindow(HWND hwnd);
     void processRawInput(LPARAM lparam);
 

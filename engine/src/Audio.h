@@ -15,6 +15,8 @@ public:
 
     Audio();
     ~Audio();
+    Audio(const Audio&) = delete;
+    Audio& operator=(const Audio&) = delete;
 
     bool loadWav(const std::string& relativePath);
     void play();

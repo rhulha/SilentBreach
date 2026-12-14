@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <fstream>
 #include <algorithm>
+#include <utility>
 
 inline void LogToFile(const char* msg) {
     std::ofstream log("DirectXFPS_renderer.log", std::ios::app);
@@ -40,25 +41,6 @@ Renderer::Renderer(int w, int h, HWND hwnd) : width(w), height(h) {
 
     // The newly created command list is already open for uploads.
     LogToFile("Renderer constructor: done");
-}
-
-Renderer::~Renderer() {
-    if (fence) {
-        commandAllocator.Reset();
-        commandList.Reset();
-        pipelineState.Reset();
-        rootSignature.Reset();
-        rtvHeap.Reset();
-        dsvHeap.Reset();
-        srvHeap.Reset();
-        for (auto& rt : renderTargets) rt.Reset();
-        depthBuffer.Reset();
-        constantBuffer.Reset();
-        fence.Reset();
-        swapChain.Reset();
-        commandQueue.Reset();
-        device.Reset();
-    }
 }
 
 void Renderer::createDevice() {
@@ -212,7 +194,7 @@ void Renderer::createCommandList() {
 
     D3D12_DESCRIPTOR_HEAP_DESC srvHeapDesc = {};
     srvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    srvHeapDesc.NumDescriptors = 5 + 256*4; // three CBVs, two shadow maps, 256 materials
+    srvHeapDesc.NumDescriptors = ViewCount + 2 + 256*4; // view CBVs, two shadow maps, 256 materials
     srvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     hr = device->CreateDescriptorHeap(&srvHeapDesc, IID_PPV_ARGS(&srvHeap));
     if (FAILED(hr)) {
@@ -224,72 +206,17 @@ void Renderer::createCommandList() {
     srvDescriptorSize = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     LogToFile("createCommandList: SRV descriptor size obtained");
 
-    D3D12_RESOURCE_DESC cbDesc = {};
-    cbDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    cbDesc.Width = (sizeof(ConstantBuffer) + 255) & ~255ull;
-    cbDesc.Height = 1;
-    cbDesc.DepthOrArraySize = 1;
-    cbDesc.MipLevels = 1;
-    cbDesc.Format = DXGI_FORMAT_UNKNOWN;
-    cbDesc.SampleDesc.Count = 1;
-    cbDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-    D3D12_HEAP_PROPERTIES heapProps = {};
-    heapProps.Type = D3D12_HEAP_TYPE_UPLOAD;
-    heapProps.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-    heapProps.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    heapProps.CreationNodeMask = 1;
-    heapProps.VisibleNodeMask = 1;
-
-    hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &cbDesc,
-        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&constantBuffer));
-    if (FAILED(hr)) {
-        LogToFile("ERROR: CreateCommittedResource for constant buffer failed");
-        throw std::runtime_error("CreateCommittedResource for constant buffer failed");
+    // The view slots are the first descriptors. Drawing and updating use
+    // the same slot numbers, followed by shadow and material descriptors.
+    constexpr UINT alignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+    constexpr UINT bytes = (sizeof(ConstantBuffer) + alignment - 1) & ~(alignment - 1);
+    for (auto& buffer : viewBuffers) {
+        buffer = createDynamicBuffer(bytes);
+        D3D12_CONSTANT_BUFFER_VIEW_DESC view{buffer->GetGPUVirtualAddress(), bytes};
+        auto handle = srvHeap->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr += nextSrvIndex++ * srvDescriptorSize;
+        device->CreateConstantBufferView(&view, handle);
     }
-
-    D3D12_CONSTANT_BUFFER_VIEW_DESC cbvDesc = {};
-    cbvDesc.BufferLocation = constantBuffer->GetGPUVirtualAddress();
-    cbvDesc.SizeInBytes = static_cast<UINT>(cbDesc.Width);
-
-    D3D12_CPU_DESCRIPTOR_HANDLE srvCpuHandle = srvHeap->GetCPUDescriptorHandleForHeapStart();
-    device->CreateConstantBufferView(&cbvDesc, srvCpuHandle);
-    LogToFile("createCommandList: constant buffer created");
-
-    // Second constant buffer (heap slot 1) for view-space weapon rendering.
-    hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &cbDesc,
-        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&weaponConstantBuffer));
-    if (FAILED(hr)) {
-        LogToFile("ERROR: CreateCommittedResource for weapon constant buffer failed");
-        throw std::runtime_error("CreateCommittedResource for weapon constant buffer failed");
-    }
-
-    D3D12_CONSTANT_BUFFER_VIEW_DESC weaponCbvDesc = {};
-    weaponCbvDesc.BufferLocation = weaponConstantBuffer->GetGPUVirtualAddress();
-    weaponCbvDesc.SizeInBytes = static_cast<UINT>(cbDesc.Width);
-
-    D3D12_CPU_DESCRIPTOR_HANDLE weaponCpuHandle = srvCpuHandle;
-    weaponCpuHandle.ptr += srvDescriptorSize;
-    device->CreateConstantBufferView(&weaponCbvDesc, weaponCpuHandle);
-
-    // Third constant buffer (heap slot 2) for the screen-space HUD.
-    hr = device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &cbDesc,
-        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&hudConstantBuffer));
-    if (FAILED(hr)) {
-        LogToFile("ERROR: CreateCommittedResource for HUD constant buffer failed");
-        throw std::runtime_error("CreateCommittedResource for HUD constant buffer failed");
-    }
-
-    D3D12_CONSTANT_BUFFER_VIEW_DESC hudCbvDesc = {};
-    hudCbvDesc.BufferLocation = hudConstantBuffer->GetGPUVirtualAddress();
-    hudCbvDesc.SizeInBytes = static_cast<UINT>(cbDesc.Width);
-
-    D3D12_CPU_DESCRIPTOR_HANDLE hudCpuHandle = srvCpuHandle;
-    hudCpuHandle.ptr += 2 * srvDescriptorSize;
-    device->CreateConstantBufferView(&hudCbvDesc, hudCpuHandle);
-    nextSrvIndex = 3; // slots 0, 1, 2 are the three constant buffer views
-
-    LogToFile("createCommandList: weapon/HUD constant buffers created");
     LogToFile("createCommandList: done");
 }
 
@@ -704,22 +631,25 @@ void Renderer::createPipelineState() {
     createInstanced(shadowInstanceVS.Get(), shadowInstancePipeline);
 }
 
-void Renderer::finishInitialization() {
-    commandList->Close();
+void Renderer::submitCommands() {
+    if (FAILED(commandList->Close())) throw std::runtime_error("Cannot close DX12 command list");
     ID3D12CommandList* lists[] = {commandList.Get()};
     commandQueue->ExecuteCommandLists(1, lists);
+}
 
-    uint64_t currentFence = fenceValue;
-    commandQueue->Signal(fence.Get(), currentFence);
-    fenceValue++;
+void Renderer::waitForGpu() {
+    const uint64_t target = fenceValue++;
+    if (FAILED(commandQueue->Signal(fence.Get(), target)))
+        throw std::runtime_error("Cannot signal DX12 fence");
+    // A null event blocks this thread until completion. Both upload teardown
+    // and reuse of the single frame allocator require a synchronous wait.
+    if (fence->GetCompletedValue() < target && FAILED(fence->SetEventOnCompletion(target, nullptr)))
+        throw std::runtime_error("Cannot wait for DX12 fence");
+}
 
-    if (fence->GetCompletedValue() < currentFence) {
-        HANDLE event = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
-        fence->SetEventOnCompletion(currentFence, event);
-        WaitForSingleObject(event, INFINITE);
-        CloseHandle(event);
-    }
-
+void Renderer::finishInitialization() {
+    submitCommands();
+    waitForGpu();
     uploadBuffers.clear();
 }
 
@@ -794,36 +724,21 @@ void Renderer::clear(float r, float g, float b, float a) {
 
 void Renderer::updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
                                     const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection) {
-    if (!constantBuffer) return;
-
     ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection), XMMatrixTranspose(lightViewProjection)};
     XMStoreFloat4(&cb.sunDirection, sunDirection);
-    void* ptr;
-    constantBuffer->Map(0, nullptr, &ptr);
-    memcpy(ptr, &cb, sizeof(cb));
-    constantBuffer->Unmap(0, nullptr);
+    updateDynamicBuffer(viewBuffers[WorldView].Get(), &cb, sizeof(cb));
 }
 
 void Renderer::updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection) {
-    if (!weaponConstantBuffer) return;
-
     ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection)};
     // View-space models use a fixed key light and no world shadow coordinates.
     cb.sunDirection = {-0.48f, 0.8f, -0.36f, 1};
-    void* ptr;
-    weaponConstantBuffer->Map(0, nullptr, &ptr);
-    memcpy(ptr, &cb, sizeof(cb));
-    weaponConstantBuffer->Unmap(0, nullptr);
+    updateDynamicBuffer(viewBuffers[WeaponView].Get(), &cb, sizeof(cb));
 }
 
 void Renderer::updateHudConstantBuffer(float scaleX, float scaleY) {
-    if (!hudConstantBuffer) return;
-
     ConstantBuffer cb = {XMMatrixIdentity(), XMMatrixScaling(scaleX, scaleY, 1.0f)};
-    void* ptr;
-    hudConstantBuffer->Map(0, nullptr, &ptr);
-    memcpy(ptr, &cb, sizeof(cb));
-    hudConstantBuffer->Unmap(0, nullptr);
+    updateDynamicBuffer(viewBuffers[HudView].Get(), &cb, sizeof(cb));
 }
 
 void Renderer::captureCurrentFrame(const std::string& filename) {
@@ -976,22 +891,10 @@ void Renderer::endFrame(bool vsync) {
     barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     commandList->ResourceBarrier(1, &barrier);
 
-    commandList->Close();
-    ID3D12CommandList* lists[] = {commandList.Get()};
-    commandQueue->ExecuteCommandLists(1, lists);
-
-    swapChain->Present(vsync ? 1 : 0, 0);
-
-    uint64_t currentFence = fenceValue;
-    commandQueue->Signal(fence.Get(), currentFence);
-    fenceValue++;
-
-    if (fence->GetCompletedValue() < currentFence) {
-        HANDLE event = CreateEventEx(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
-        fence->SetEventOnCompletion(currentFence, event);
-        WaitForSingleObject(event, INFINITE);
-        CloseHandle(event);
-    }
+    submitCommands();
+    const HRESULT present = swapChain->Present(vsync ? 1 : 0, 0);
+    waitForGpu();
+    if (FAILED(present)) throw std::runtime_error("Cannot present DX12 frame");
 
     flushPendingCaptures();
     frameIndex = swapChain->GetCurrentBackBufferIndex();
@@ -1034,28 +937,8 @@ ComPtr<ID3D12Resource> Renderer::createBuffer(const void* data, size_t size, D3D
     }
     LogToFile("createVertexBuffer: buffer created");
 
-    D3D12_HEAP_PROPERTIES uploadHeap = {};
-    uploadHeap.Type = D3D12_HEAP_TYPE_UPLOAD;
-    uploadHeap.CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN;
-    uploadHeap.MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN;
-    uploadHeap.CreationNodeMask = 1;
-    uploadHeap.VisibleNodeMask = 1;
-
-    ComPtr<ID3D12Resource> uploadBuffer;
-    hr = device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &desc,
-                                    D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&uploadBuffer));
-    if (FAILED(hr)) {
-        LogToFile("ERROR: CreateCommittedResource for upload buffer failed");
-        throw std::runtime_error("CreateCommittedResource failed");
-    }
-    LogToFile("createVertexBuffer: upload buffer created");
-
-    void* ptr;
-    uploadBuffer->Map(0, nullptr, &ptr);
-    memcpy(ptr, data, size);
-    uploadBuffer->Unmap(0, nullptr);
-    LogToFile("createVertexBuffer: data copied to upload buffer");
-
+    auto uploadBuffer = createDynamicBuffer(size);
+    updateDynamicBuffer(uploadBuffer.Get(), data, size);
     commandList->CopyResource(buffer.Get(), uploadBuffer.Get());
 
     D3D12_RESOURCE_BARRIER barrier = {};
@@ -1097,19 +980,22 @@ ComPtr<ID3D12Resource> Renderer::createDynamicBuffer(size_t byteSize) {
     uploadHeap.VisibleNodeMask = 1;
 
     ComPtr<ID3D12Resource> buffer;
-    device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &desc,
-        D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer));
+    if (FAILED(device->CreateCommittedResource(&uploadHeap, D3D12_HEAP_FLAG_NONE, &desc,
+            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&buffer))))
+        throw std::runtime_error("Cannot allocate upload buffer");
     return buffer;
 }
 
 void Renderer::updateDynamicBuffer(ID3D12Resource* buffer, const void* data, size_t size) {
-    if (!buffer || !data || size == 0) return;
+    if (!size) return;
+    if (!buffer || !data || size > buffer->GetDesc().Width)
+        throw std::invalid_argument("Invalid upload buffer write");
     void* ptr = nullptr;
-    D3D12_RANGE readRange = {0, 0};
-    if (SUCCEEDED(buffer->Map(0, &readRange, &ptr))) {
-        memcpy(ptr, data, size);
-        buffer->Unmap(0, nullptr);
-    }
+    D3D12_RANGE noRead{};
+    if (FAILED(buffer->Map(0, &noRead, &ptr))) throw std::runtime_error("Cannot map upload buffer");
+    memcpy(ptr, data, size);
+    D3D12_RANGE written{0, size};
+    buffer->Unmap(0, &written);
 }
 
 ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidth, int texHeight, MipMode mode) {
@@ -1156,7 +1042,6 @@ ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidt
     UINT64 uploadSize = 0;
     device->GetCopyableFootprints(&desc, 0, desc.MipLevels, 0, layouts.data(), nullptr, nullptr, &uploadSize);
     auto uploadBuffer = createDynamicBuffer(uploadSize);
-    if (!uploadBuffer) throw std::runtime_error("Cannot allocate texture upload buffer");
 
     void* ptr = nullptr;
     D3D12_RANGE noRead{};
@@ -1197,8 +1082,7 @@ ComPtr<ID3D12Resource> Renderer::createTexture(const uint32_t* data, int texWidt
     return texture;
 }
 
-Material Renderer::createMaterial(ID3D12Resource* base, ID3D12Resource* normal,
-                                  ID3D12Resource* metallicRoughness, ID3D12Resource* occlusion) {
+Material Renderer::createMaterial(MaterialMaps maps) {
     if (nextSrvIndex + 4 > srvHeap->GetDesc().NumDescriptors)
         throw std::runtime_error("Material descriptor heap exhausted");
     if (!whiteMap) {
@@ -1208,28 +1092,31 @@ Material Renderer::createMaterial(ID3D12Resource* base, ID3D12Resource* normal,
     Material material;
     material.textures = srvHeap->GetGPUDescriptorHandleForHeapStart();
     material.textures.ptr += nextSrvIndex * srvDescriptorSize;
-    for (auto* resource : {base, normal, metallicRoughness, occlusion}) {
+    for (auto* resource : {maps.baseColor.Get(), maps.normal.Get(), maps.metallicRoughness.Get(), maps.occlusion.Get()}) {
         auto slot = srvHeap->GetCPUDescriptorHandleForHeapStart();
         slot.ptr += nextSrvIndex++ * srvDescriptorSize;
         device->CreateShaderResourceView(resource ? resource : whiteMap.Get(), nullptr, slot);
     }
-    material.surface = {normal ? 1.f : 0.f, metallicRoughness ? 1.f : 0.88f,
-                        metallicRoughness ? 1.f : 0.f, occlusion ? 1.f : 0.f};
+    material.surface = {maps.normal ? 1.f : 0.f, maps.metallicRoughness ? 1.f : 0.88f,
+                        maps.metallicRoughness ? 1.f : 0.f, maps.occlusion ? 1.f : 0.f};
+    material.maps = std::move(maps);
     return material;
 }
 
-static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* vertexBuffer,
-                       ID3D12Resource* indexBuffer, uint32_t indexCount, uint32_t vertexCount,
-                       D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle, const Material& material,
-                       const XMMATRIX* model, UINT first = 0, UINT count = 1) {
+void Renderer::recordDraw(const Mesh& mesh, ViewSlot view, const XMMATRIX* model,
+                          ID3D12Resource* posedVertices, UINT first, UINT count) {
+    auto cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
+    cbvHandle.ptr += view * srvDescriptorSize;
+    const auto& material = mesh.material;
+    auto* vertexBuffer = posedVertices ? posedVertices : mesh.vertexBuffer.Get();
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
     vbv.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
-    vbv.SizeInBytes = vertexCount * sizeof(Vertex);
+    vbv.SizeInBytes = mesh.vertexCount * sizeof(Vertex);
     vbv.StrideInBytes = sizeof(Vertex);
 
     D3D12_INDEX_BUFFER_VIEW ibv = {};
-    ibv.BufferLocation = indexBuffer->GetGPUVirtualAddress();
-    ibv.SizeInBytes = indexCount * sizeof(uint32_t);
+    ibv.BufferLocation = mesh.indexBuffer->GetGPUVirtualAddress();
+    ibv.SizeInBytes = mesh.indexCount * sizeof(uint32_t);
     ibv.Format = DXGI_FORMAT_R32_UINT;
 
     commandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1244,7 +1131,7 @@ static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* v
         XMMATRIX modelT = XMMatrixTranspose(*model);
         commandList->SetGraphicsRoot32BitConstants(2, 16, &modelT, 0);
     }
-    commandList->DrawIndexedInstanced(indexCount, count, 0, 0, first);
+    commandList->DrawIndexedInstanced(mesh.indexCount, count, 0, 0, first);
 }
 
 void Renderer::beginInstances(ID3D12Resource* transforms) {
@@ -1257,33 +1144,23 @@ void Renderer::beginInstances(ID3D12Resource* transforms) {
 void Renderer::drawInstances(const Mesh& mesh, uint32_t first, uint32_t count, WindMotion wind) {
     static_assert(sizeof(WindMotion) == 4*sizeof(float));
     commandList->SetGraphicsRoot32BitConstants(2, 4, &wind, 0);
-    recordDraw(commandList.Get(), mesh.vertexBuffer, mesh.indexBuffer, mesh.indexCount, mesh.vertexCount,
-               srvHeap->GetGPUDescriptorHandleForHeapStart(), mesh.material, nullptr, first, count);
+    recordDraw(mesh, WorldView, nullptr, nullptr, first, count);
 }
 
 void Renderer::endInstances() {
     commandList->SetPipelineState(shadowPass ? shadowPipeline.Get() : pipelineState.Get());
 }
 
-void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                           uint32_t indexCount, uint32_t vertexCount, const Material& material,
-                           const XMMATRIX& model) {
-    D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, material, &model);
+void Renderer::drawIndexed(const Mesh& mesh, const XMMATRIX& model, ID3D12Resource* posedVertices) {
+    recordDraw(mesh, WorldView, &model, posedVertices);
 }
 
-void Renderer::drawIndexedWeapon(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                                 uint32_t indexCount, uint32_t vertexCount, const Material& material) {
-    D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
-    cbvHandle.ptr += srvDescriptorSize;
+void Renderer::drawIndexedWeapon(const Mesh& mesh) {
     const auto identity = XMMatrixIdentity();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, material, &identity);
+    recordDraw(mesh, WeaponView, &identity);
 }
 
-void Renderer::drawIndexedHud(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
-                              uint32_t indexCount, uint32_t vertexCount, const Material& material) {
-    D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
-    cbvHandle.ptr += 2 * srvDescriptorSize;
+void Renderer::drawIndexedHud(const Mesh& mesh) {
     const auto identity = XMMatrixIdentity();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, material, &identity);
+    recordDraw(mesh, HudView, &identity);
 }

@@ -155,7 +155,6 @@ void Game::createGrass() {
         {{0,1,-1},{0,0},up}, {{0,1,1},{1,0},up}},
         {0,1,3,0,3,2,2,3,5,2,5,4, 6,7,9,6,9,8,8,9,11,8,11,10}, GameTextures::generateGrassBlade(128), Renderer::MipMode::Cutout);
     grassBuffer = renderer.createDynamicBuffer(kGrassMaxClumps * sizeof(XMFLOAT4X4));
-    if (!grassBuffer) throw std::runtime_error("Cannot allocate grass instance buffer");
     grassTransforms.reserve(kGrassMaxClumps);
 
     // Terrain and roots never move. Cache the expensive height and rotation
@@ -287,7 +286,7 @@ void Game::createTrees() {
         };
         auto full = vertices(model);
         if (points.empty()) continue;
-        ModelTextures textures;
+        ModelTextures textures(renderer, model);
         for (size_t mi = 0; mi < model.meshes.size(); ++mi) {
             const SkinnedMesh& sm = model.meshes[mi];
             if (sm.indices.empty()) continue;
@@ -298,11 +297,11 @@ void Game::createTrees() {
                 const auto& im = model.images[sm.imageIndex];
                 detail = GameTextures::barkMaps(im.pixels, im.width, im.height);
             }
-            textures.bind(renderer, mesh, model, sm, Renderer::MipMode::Cutout,
-                          detail.normal.data.empty() ? nullptr : &detail);
+            mesh.material = textures.load(sm, Renderer::MipMode::Cutout,
+                                          detail.normal.data.empty() ? nullptr : &detail);
             // The original plant exports omit metallicFactor (glTF defaults to metal).
             if (sm.metallicRoughnessImage < 0) mesh.material.surface.z = 0;
-            vegetation[kind].push_back(mesh);
+            vegetation[kind].push_back(std::move(mesh));
         }
 
         // The generator exports the same part order at both resolutions.
@@ -316,14 +315,9 @@ void Game::createTrees() {
             })) {
             auto reduced = vertices(lod);
             for (size_t mi = 0; mi < lod.meshes.size(); ++mi) {
-                const auto& indices = lod.meshes[mi].indices;
-                Mesh mesh{};
+                Mesh mesh = createGeometry(renderer, reduced[mi], lod.meshes[mi].indices);
                 mesh.material = vegetation[kind][mi].material;
-                mesh.vertexCount = static_cast<uint32_t>(reduced[mi].size());
-                mesh.indexCount = static_cast<uint32_t>(indices.size());
-                mesh.vertexBuffer = renderer.createVertexBuffer(reduced[mi].data(), reduced[mi].size()*sizeof(Vertex)).Detach();
-                mesh.indexBuffer = renderer.createIndexBuffer(indices.data(), indices.size()*sizeof(uint32_t)).Detach();
-                vegetation[kind + PlantCount].push_back(mesh);
+                vegetation[kind + PlantCount].push_back(std::move(mesh));
             }
         }
         BoundingSphere::CreateFromPoints(bounds[kind], points.size(), points.data(), sizeof(XMFLOAT3));
@@ -462,7 +456,7 @@ void Game::createWeapon() {
         std::vector<GltfMat> globals;
         poseAnimation(model, -1, 0.0f, globals);
         size_t triangles = 0;
-        ModelTextures textures;
+        ModelTextures textures(renderer, model);
         for (const SkinnedMesh& sm : model.meshes) {
             if (sm.vertices.empty() || sm.indices.empty() ||
                 sm.node < 0 || sm.node >= (int)globals.size()) continue;
@@ -492,8 +486,8 @@ void Game::createWeapon() {
             }
 
             Mesh mesh = createGeometry(renderer, verts, sm.indices);
-            textures.bind(renderer, mesh, model, sm);
-            weaponParts.push_back(mesh);
+            mesh.material = textures.load(sm);
+            weaponParts.push_back(std::move(mesh));
             triangles += sm.indices.size() / 3;
         }
         weaponModelLoaded = !weaponParts.empty();

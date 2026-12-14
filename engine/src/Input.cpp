@@ -1,9 +1,5 @@
 #include "Input.h"
 
-Input::Input() = default;
-
-Input::~Input() = default;
-
 void Input::registerWindow(HWND hwnd) {
     window = hwnd;
     RAWINPUTDEVICE rid;
@@ -15,18 +11,14 @@ void Input::registerWindow(HWND hwnd) {
 }
 
 void Input::processRawInput(LPARAM lparam) {
-    HRAWINPUT hRawInput = (HRAWINPUT)lparam;
-    RAWINPUT raw;
+    RAWINPUT raw{};
     UINT size = sizeof(raw);
-
-    if (GetRawInputData(hRawInput, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) > 0) {
-        if (raw.header.dwType == RIM_TYPEMOUSE) {
-            mouseDeltaX += raw.data.mouse.lLastX;
-            mouseDeltaY += raw.data.mouse.lLastY;
-        }
-    }
-    PRAWINPUT pRaw = &raw;
-    DefRawInputProc(&pRaw, 1, sizeof(RAWINPUTHEADER));
+    const UINT bytes = GetRawInputData(reinterpret_cast<HRAWINPUT>(lparam), RID_INPUT,
+                                       &raw, &size, sizeof(RAWINPUTHEADER));
+    if (bytes == UINT(-1) || bytes < sizeof(RAWINPUTHEADER) + sizeof(RAWMOUSE) ||
+        raw.header.dwType != RIM_TYPEMOUSE) return;
+    mouseDeltaX += raw.data.mouse.lLastX;
+    mouseDeltaY += raw.data.mouse.lLastY;
 }
 
 bool Input::isKeyPressed(int vk) const {

@@ -25,9 +25,16 @@ struct ConstantBuffer {
     XMFLOAT4 sunDirection = {};
 };
 
+// A descriptor does not hold a COM reference. Keep the resources with the
+// descriptor table so a copied material (e.g. a distant LOD) stays valid.
+struct MaterialMaps {
+    ComPtr<ID3D12Resource> baseColor, normal, metallicRoughness, occlusion;
+};
+
 // Four consecutive SRVs plus per-draw glTF factors. Zero normal scale
 // and occlusion strength disable the corresponding texture lookups.
 struct Material {
+    MaterialMaps maps;
     D3D12_GPU_DESCRIPTOR_HANDLE textures{};
     XMFLOAT4 baseColor = {1,1,1,1};
     XMFLOAT4 surface = {0, 0.88f, 0, 0}; // normal scale, roughness, metallic, AO strength
@@ -44,7 +51,8 @@ struct WindMotion {
 class Renderer {
 public:
     Renderer(int width, int height, HWND hwnd);
-    ~Renderer();
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
 
     void finishInitialization();
     enum class ShadowLayer { Static, Dynamic };
@@ -72,48 +80,30 @@ public:
     ComPtr<ID3D12Resource> createDynamicBuffer(size_t byteSize);
     void updateDynamicBuffer(ID3D12Resource* buffer, const void* data, size_t size);
 
-    Material createMaterial(ID3D12Resource* base, ID3D12Resource* normal = nullptr,
-                            ID3D12Resource* metallicRoughness = nullptr, ID3D12Resource* occlusion = nullptr);
+    Material createMaterial(MaterialMaps maps);
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
                               const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection);
     void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
     void updateHudConstantBuffer(float scaleX, float scaleY);
     void captureCurrentFrame(const std::string& filename);
 
-    void drawIndexed(
-        ID3D12Resource* vertexBuffer,
-        ID3D12Resource* indexBuffer,
-        uint32_t indexCount,
-        uint32_t vertexCount,
-        const Material& material,
-        const XMMATRIX& model
-    );
-
+    // Animated instances can supply a posed vertex stream while sharing the mesh's indices and material.
+    void drawIndexed(const Mesh& mesh, const XMMATRIX& model, ID3D12Resource* posedVertices = nullptr);
     // Slot 1 holds one row-major world matrix per instance.
     void beginInstances(ID3D12Resource* transforms);
     void drawInstances(const Mesh& mesh, uint32_t first, uint32_t count, WindMotion wind = {});
     void endInstances();
 
-    // Draws using the weapon constant buffer (view-space) so the mesh stays
-    // fixed relative to the camera, like a first-person weapon.
-    void drawIndexedWeapon(
-        ID3D12Resource* vertexBuffer,
-        ID3D12Resource* indexBuffer,
-        uint32_t indexCount,
-        uint32_t vertexCount,
-        const Material& material
-    );
-
-    // The HUD projection fits reference coordinates to the current aspect ratio.
-    void drawIndexedHud(
-        ID3D12Resource* vertexBuffer,
-        ID3D12Resource* indexBuffer,
-        uint32_t indexCount,
-        uint32_t vertexCount,
-        const Material& material
-    );
+    void drawIndexedWeapon(const Mesh& mesh);
+    void drawIndexedHud(const Mesh& mesh);
 
 private:
+    enum ViewSlot : UINT { WorldView, WeaponView, HudView, ViewCount };
+    void recordDraw(const Mesh& mesh, ViewSlot view, const XMMATRIX* model,
+                    ID3D12Resource* posedVertices = nullptr, UINT first = 0, UINT count = 1);
+    void submitCommands();
+    void waitForGpu();
+
     struct PendingCapture {
         ComPtr<ID3D12Resource> readbackBuffer;
         std::string filename;
@@ -153,9 +143,7 @@ private:
     ComPtr<ID3D12PipelineState> pipelineState, instancePipeline, shadowInstancePipeline;
     ComPtr<ID3DBlob> instanceVS, shadowInstanceVS;
     bool shadowPass = false;
-    ComPtr<ID3D12Resource> constantBuffer;
-    ComPtr<ID3D12Resource> weaponConstantBuffer;
-    ComPtr<ID3D12Resource> hudConstantBuffer;
+    ComPtr<ID3D12Resource> viewBuffers[ViewCount];
 
     ComPtr<ID3DBlob> vsBlob, psBlob;
 
@@ -169,5 +157,5 @@ private:
     uint32_t rtvDescriptorSize = 0;
     ComPtr<ID3D12Resource> whiteMap;
     uint32_t srvDescriptorSize = 0;
-    uint32_t nextSrvIndex = 1;
+    uint32_t nextSrvIndex = 0;
 };

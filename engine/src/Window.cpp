@@ -1,4 +1,5 @@
 #include "Window.h"
+#include "Input.h"
 #include <stdexcept>
 #include <algorithm>
 
@@ -14,7 +15,6 @@ LRESULT CALLBACK Window::windowProc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
     switch (msg) {
         case WM_DESTROY:
         case WM_CLOSE:
-            window->shouldClose = true;
             PostQuitMessage(0);
             return 0;
         case WM_GETMINMAXINFO:
@@ -124,14 +124,17 @@ Window::~Window() {
     if (hwnd) DestroyWindow(hwnd);
 }
 
-bool Window::processMessages() {
+bool Window::processMessages(Input& input) {
+    input.resetMouseDelta();
     MSG msg = {};
     while (PeekMessage(&msg, nullptr, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) return false;
+        // The foreground WM_INPUT message must still reach DefWindowProc for cleanup.
+        if (msg.hwnd == hwnd && msg.message == WM_INPUT) input.processRawInput(msg.lParam);
         TranslateMessage(&msg);
         DispatchMessage(&msg);
     }
-    return !shouldClose;
+    return true;
 }
 
 void Window::refreshMouse() {

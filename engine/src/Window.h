@@ -2,12 +2,17 @@
 #include <windows.h>
 #include <string>
 
+class Input;
+
 class Window {
 public:
     Window(int width, int height, const std::string& title, bool visible = true, bool fullscreen = false);
     ~Window();
 
-    bool processMessages();
+    Window(const Window&) = delete;
+    Window& operator=(const Window&) = delete;
+
+    bool processMessages(Input& input);
     void toggleFullscreen();
     bool fullscreen() const { return isFullscreen; }
     void setGameplayCapture(bool enabled);
@@ -24,7 +29,6 @@ private:
 
     HWND hwnd = nullptr;
     int width, height;
-    bool shouldClose = false;
     bool gameplayCapture = true;
     bool captured = false, sizing = false;
     bool isFullscreen = false;

@@ -6,7 +6,6 @@
 #include <cmath>
 #include <algorithm>
 #include <string>
-#include <unordered_set>
 #include <stdexcept>
 #include <cstring>
 
@@ -26,7 +25,6 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
         const size_t bytes = plants.size() * sizeof(XMFLOAT4X4);
         visibleTransforms = renderer.createDynamicBuffer(bytes);
         shadowTransforms = renderer.createDynamicBuffer(bytes);
-        if (!visibleTransforms || !shadowTransforms) throw std::runtime_error("Cannot allocate vegetation buffers");
     }
     GameLogToFile("Game constructor: trees created");
     for (const Tree& t : trees) {
@@ -52,27 +50,6 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: renderer finalized");
 }
 
-Game::~Game() {
-    std::unordered_set<ID3D12Resource*> resources;
-    auto collect = [&](const Mesh& m) {
-        if (m.vertexBuffer) resources.insert(m.vertexBuffer);
-        if (m.indexBuffer) resources.insert(m.indexBuffer);
-        if (m.texture) resources.insert(m.texture);
-        if (m.normalMap) resources.insert(m.normalMap);
-        if (m.metallicRoughnessMap) resources.insert(m.metallicRoughnessMap);
-        if (m.occlusionMap) resources.insert(m.occlusionMap);
-    };
-    for (const auto& m : meshes) collect(m);
-    for (const auto& m : skyMeshes) collect(m);
-    for (const auto& kind : vegetation) for (const auto& m : kind) collect(m);
-    for (const auto& m : enemyParts) collect(m);
-    for (const auto& m : weaponParts) collect(m);
-    for (const auto& m : hudMeshes) collect(m);
-    collect(grassMesh); collect(flashMesh); collect(hudText); collect(hudPanels);
-    for (const auto& parts : enemyVertexBuffers) for (auto* buffer : parts) if (buffer) resources.insert(buffer);
-    for (auto* resource : resources) resource->Release();
-}
-
 void Game::advanceWind(float dt) {
     // All temporal frequencies are multiples of 0.01 radians/second.
     // Wrap on their common period to maintain precision during long sessions.
@@ -92,11 +69,7 @@ WindMotion Game::plantWind(size_t batch, size_t part) const {
 
 void Game::drawStaticWorld(bool shadowPass) {
     XMMATRIX identity = XMMatrixIdentity();
-    for (Mesh& m : meshes) {
-        if (m.vertexBuffer) {
-            renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.material, identity);
-        }
-    }
+    for (const Mesh& m : meshes) renderer.drawIndexed(m, identity);
 
     // Keep off-screen casters in the cached sun pass.
     BoundingFrustum frustum;
@@ -193,9 +166,7 @@ void Game::drawEnemies() {
             model = XMMatrixRotationX(-(XM_PIDIV2 - 0.06f) * p * p) * model;
         }
         for (size_t j = 0; j < enemyParts.size(); j++) {
-            Mesh& part = enemyParts[j];
-            renderer.drawIndexed(enemyVertexBuffers[i][j], part.indexBuffer, part.indexCount,
-                                 part.vertexCount, part.material, model);
+            renderer.drawIndexed(enemyParts[j], model, enemyVertexBuffers[i][j].Get());
         }
     }
 }
@@ -232,7 +203,7 @@ void Game::render(bool allowVsync) {
     drawStaticWorld(false);
     const XMMATRIX identity = XMMatrixIdentity();
     for (const Mesh& m : skyMeshes)
-        renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.material, identity);
+        renderer.drawIndexed(m, identity);
 
     // Grass: only the clumps in view around the camera exist, rebuilt into one
     // dynamic buffer each frame and drawn as a single world-space batch.
@@ -261,22 +232,13 @@ void Game::render(bool allowVsync) {
         -(weaponOffset.y + weaponSightHeight * weaponScale) * aimBlend - dipTakedown,
         0.04f * aimBlend);
     renderer.updateWeaponConstantBuffer(recoil * reload * aim, proj);
-    for (const Mesh& part : weaponParts) {
-        renderer.drawIndexedWeapon(part.vertexBuffer, part.indexBuffer,
-                                   part.indexCount, part.vertexCount, part.material);
-    }
-    if (flashTime > 0.0f) {
-        renderer.drawIndexedWeapon(flashMesh.vertexBuffer, flashMesh.indexBuffer,
-                                   flashMesh.indexCount, flashMesh.vertexCount, flashMesh.material);
-    }
+    for (const Mesh& part : weaponParts) renderer.drawIndexedWeapon(part);
+    if (flashTime > 0.0f) renderer.drawIndexedWeapon(flashMesh);
 
     // HUD overlay (screen-space), drawn last so it sits on top of everything.
     // Uniform HUD scale fits the reference canvas, even on ultrawide displays.
     const float relativeAspect = (renderer.getWidth() * 9.0f) / (renderer.getHeight() * 16.0f);
     renderer.updateHudConstantBuffer(std::min(1.0f, 1.0f/relativeAspect), std::min(1.0f, relativeAspect));
-    for (Mesh& m : hudMeshes) {
-        renderer.drawIndexedHud(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.material);
-    }
     drawHudText(relativeAspect);
 
     std::string captureFilename;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <stdexcept>
 #include <chrono>
 
 // Fixed poses, no gameplay updates. Warm up the cached shadow pass and
@@ -42,6 +43,17 @@ bool Game::runEncounterChecks(Window& window) {
         log.flush();
         condition ? ++passed : ++failed;
     };
+    {
+        auto buffer = renderer.createDynamicBuffer(sizeof(uint32_t));
+        const uint32_t values[] = {1, 2};
+        bool rejected = false;
+        try {
+            renderer.updateDynamicBuffer(buffer.Get(), values, sizeof(values));
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        check(rejected, "oversized upload is rejected before mapping the buffer");
+    }
     const WorldPoint north{0,0,1}, east{5,0,0};
     const auto right = Audio::spatialMix({}, north, east, 20);
     const auto left = Audio::spatialMix({}, {0,0,-1}, east, 20);
@@ -446,11 +458,11 @@ bool Game::runEncounterChecks(Window& window) {
     const auto grassLevels = TextureGen::buildMipmaps(blade.data.data(), blade.width, blade.height, true);
     check(grassLevels.size() == 7 && std::abs(coverage(grassLevels[3]) - coverage(blade)) < 0.1,
           "grass retains alpha-tested coverage at the 8x8 mip");
-    check(hudText.texture->GetDesc().MipLevels == 1 && hudPanels.texture->GetDesc().MipLevels == 1,
+    check(hudText.material.maps.baseColor->GetDesc().MipLevels == 1 && hudPanels.material.maps.baseColor->GetDesc().MipLevels == 1,
           "HUD atlas and palette stay at native resolution");
     auto completeChain = [](const Mesh& mesh) {
-        if (!mesh.texture) return false;
-        const auto desc = mesh.texture->GetDesc();
+        if (!mesh.material.maps.baseColor) return false;
+        const auto desc = mesh.material.maps.baseColor->GetDesc();
         UINT levels = 1;
         for (auto size = std::max<UINT64>(desc.Width, desc.Height); size > 1; size /= 2) ++levels;
         return desc.MipLevels == levels;
@@ -464,18 +476,21 @@ bool Game::runEncounterChecks(Window& window) {
         lodReady &= !full.empty() && full.size() == lod.size();
         for (size_t i = 0; i < std::min(full.size(), lod.size()); ++i)
             lodReady &= lod[i].indexCount < full[i].indexCount &&
-                        lod[i].material.textures.ptr == full[i].material.textures.ptr;
+                        lod[i].material.textures.ptr == full[i].material.textures.ptr &&
+                        lod[i].material.maps.baseColor.Get() == full[i].material.maps.baseColor.Get() &&
+                        lod[i].material.maps.normal.Get() == full[i].material.maps.normal.Get();
     }
     auto mapped = [](const Mesh& m) {
-        return m.normalMap && m.metallicRoughnessMap && m.material.surface.x > 0 &&
-               m.normalMap->GetDesc().MipLevels > 1 && m.metallicRoughnessMap->GetDesc().MipLevels > 1;
+        const auto& maps = m.material.maps;
+        return maps.normal && maps.metallicRoughness && m.material.surface.x > 0 &&
+               maps.normal->GetDesc().MipLevels > 1 && maps.metallicRoughness->GetDesc().MipLevels > 1;
     };
     check(meshes.size() >= 7 && std::all_of(meshes.begin(), meshes.begin()+7, mapped),
           "terrain, rocks and five camp finishes have mipmapped normal and material maps");
     check(!vegetation[Palm].empty() && !vegetation[Ceiba].empty() &&
           mapped(vegetation[Palm].front()) && mapped(vegetation[Ceiba].front()),
           "both trunk types use bark relief");
-    check(!enemyParts.empty() && enemyParts.front().normalMap &&
+    check(!enemyParts.empty() && enemyParts.front().material.maps.normal &&
           enemyParts.front().material.surface.x > 0 && enemyParts.front().material.surface.z == 0,
           "embedded glTF normal texture and nonmetallic factor reach the skinned material");
     check(mipReady, "terrain, grass and rainforest materials have complete GPU mip chains");
@@ -642,8 +657,10 @@ bool Game::runEncounterChecks(Window& window) {
         return bmp && info.biWidth == w && -info.biHeight == h &&
                std::abs(aspect - float(w)/h) < 0.0001f;
     };
-    SendMessage(hwnd, WM_KEYDOWN, VK_F11, 0);
-    SendMessage(hwnd, WM_KEYDOWN, VK_F11, 1L << 30);
+    Input input;
+    PostMessage(hwnd, WM_KEYDOWN, VK_F11, 0);
+    PostMessage(hwnd, WM_KEYDOWN, VK_F11, 1L << 30);
+    check(window.processMessages(input), "message pump dispatches queued fullscreen keys");
     RECT full{};
     GetWindowRect(hwnd, &full);
     showPerformance = true;
@@ -651,7 +668,8 @@ bool Game::runEncounterChecks(Window& window) {
           verifyFrame("screenshots/native-fullscreen.bmp", full.right-full.left, full.bottom-full.top),
           "fullscreen covers the current monitor at desktop resolution and ignores key repeat");
     log << "Native fullscreen " << renderer.getWidth() << "x" << renderer.getHeight() << '\n';
-    SendMessage(hwnd, WM_SYSKEYDOWN, VK_RETURN, 1L << 29);
+    PostMessage(hwnd, WM_SYSKEYDOWN, VK_RETURN, 1L << 29);
+    check(window.processMessages(input), "message pump dispatches queued system keys");
     RECT restored{};
     GetWindowRect(hwnd, &restored);
     check(!window.fullscreen() && !IsWindowVisible(hwnd) && EqualRect(&original, &restored) &&
@@ -671,6 +689,8 @@ bool Game::runEncounterChecks(Window& window) {
     resizeClient(1920, 810, "screenshots/aspect-wide.bmp");
     resizeClient(1920, 1080, "screenshots/full-hd.bmp");
     resizeClient(3840, 2160, "screenshots/uhd.bmp");
+    PostMessage(hwnd, WM_CLOSE, 0, 0);
+    check(!window.processMessages(input), "closing the window stops the message pump");
     log << "RESULT: " << passed << " passed, " << failed << " failed.\n";
     return failed == 0;
 }

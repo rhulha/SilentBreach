@@ -45,24 +45,24 @@ void Game::createEnemies() {
     enemyScale = modelHeight > 0.001f ? 2.2f / modelHeight : 1.0f;
 
     // Animated instances share one material and index buffer per part.
-    ModelTextures textures;
+    ModelTextures textures(renderer, enemyModel);
     for (const SkinnedMesh& sm : enemyModel.meshes) {
         Mesh part;
-        part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t)).Detach();
+        part.indexBuffer = renderer.createIndexBuffer(sm.indices.data(), sm.indices.size() * sizeof(uint32_t));
         part.vertexCount = (uint32_t)sm.vertices.size();
         part.indexCount = (uint32_t)sm.indices.size();
 
-        textures.bind(renderer, part, enemyModel, sm);
-        enemyParts.push_back(part);
+        part.material = textures.load(sm);
+        enemyParts.push_back(std::move(part));
     }
 
     const int enemyCount = 6;
     for (int e = 0; e < enemyCount; e++) {
         enemies.push_back(Enemy{});
 
-        std::vector<ID3D12Resource*> vbs;
+        std::vector<ComPtr<ID3D12Resource>> vbs;
         for (const SkinnedMesh& sm : enemyModel.meshes)
-            vbs.push_back(renderer.createDynamicBuffer(sm.vertices.size() * sizeof(Vertex)).Detach());
+            vbs.push_back(renderer.createDynamicBuffer(sm.vertices.size() * sizeof(Vertex)));
         enemyVertexBuffers.push_back(std::move(vbs));
     }
     resetEnemies();
@@ -128,7 +128,7 @@ void Game::updateEnemySkinning() {
                         heightmap.heightAt(wx, wz) - ground - ly);
                 }
             }
-            renderer.updateDynamicBuffer(enemyVertexBuffers[e][mi], verts.data(), verts.size() * sizeof(Vertex));
+            renderer.updateDynamicBuffer(enemyVertexBuffers[e][mi].Get(), verts.data(), verts.size() * sizeof(Vertex));
         }
         if (en.health <= 0 && en.fallTime >= enemyFallDuration) {
             en.deathPoseUploaded = true;

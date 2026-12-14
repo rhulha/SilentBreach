@@ -50,7 +50,6 @@ class Window;
 class Game {
 public:
     Game(Renderer& renderer);
-    ~Game();
 
     void update(float dt, const Input& input);
     void render(bool allowVsync = true);
@@ -139,7 +138,7 @@ private:
     int fpsFrames = 0, fps = 0;
 
     std::vector<Mesh> enemyParts;          // shared index buffers/textures per model mesh
-    std::vector<std::vector<ID3D12Resource*>> enemyVertexBuffers; // [enemy][part] dynamic VBs, re-skinned per enemy
+    std::vector<std::vector<ComPtr<ID3D12Resource>>> enemyVertexBuffers; // [enemy][part] dynamic VBs, re-skinned per enemy
     std::vector<Enemy> enemies;            // per-enemy AI state
     SkinnedModel enemyModel;               // source geometry + skeleton + animations
     int enemyWalkAnim = -1;
@@ -161,7 +160,6 @@ private:
     const float weaponMuzzleForward = 0.370f;
     const float weaponBoreHeight = 0.013f;
     Mesh flashMesh;
-    std::vector<Mesh> hudMeshes;
     Mesh hudText;
     Mesh hudPanels;
     float fireCooldown = 0.0f;
