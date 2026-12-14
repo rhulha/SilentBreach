@@ -53,6 +53,7 @@ The `.blend` keeps individual parts and bevel modifiers editable. The GLB contai
 | Space | Jump |
 | P | Pause / resume |
 | Enter | Restart from pause, death or completion |
+| F3 | Toggle FPS and vegetation statistics |
 | F11 | Toggle fullscreen |
 | F12 | Save a screenshot |
 | Escape | Exit |
@@ -74,7 +75,22 @@ Assets are copied beside the executable by the build. No external engine or pack
 
 ## Vegetation
 
-The game loads the four embedded-texture models in `models/rainforest_*.glb`. To regenerate them, install NumPy, Pillow and trimesh and run `python tools/create_rainforest.py`. The models use meters and a ground-level origin. Placement, trunk collision dimensions and trail clearances are defined in `Game::createTrees` in `src/GameScene.cpp`.
+The four full-detail plant models and their reduced meshes live in `models/rainforest_*.glb`. To regenerate them, install NumPy, Pillow and trimesh and run `python tools/create_rainforest.py`. The models use meters and a ground-level origin. Placement, trunk collision dimensions and trail clearances are defined in `Game::createTrees` in `src/GameScene.cpp`.
+
+Each species has a full model and a smaller `_lod.glb` mesh that shares the original textures. A plant switches detail based on its bounding sphere, camera distance and field of view. The switch back uses a closer threshold to prevent flicker. The cached sun pass always uses full detail. Grass uses one instanced draw with a separate distance fade.
+
+Press **F3** to see frame rate, visible plants, the subset using reduced detail, plant draws and triangles, and visible grass clumps. Plant counts and draws exclude grass and shadow passes. FPS uses a half-second sample of gameplay frame times.
+
+### Repeating the vegetation benchmark
+
+Run these commands from the repository root after building Release.
+
+```powershell
+Start-Process -FilePath .\bin\Release\DirectXFPS.exe -ArgumentList '--benchmark-vegetation' -WorkingDirectory .\bin\Release -WindowStyle Hidden -Wait
+Import-Csv .\bin\Release\DirectXFPS_vegetation.csv
+```
+
+The hidden benchmark renders three stationary views with VSync disabled. It warms up each view for 10 frames and records 120 more. The CSV reports plant counts and the median and 95th-percentile render times in milliseconds, including the GPU fence. The benchmark excludes gameplay updates and screen capture. Normal gameplay keeps VSync enabled.
 
 ## Verification
 
@@ -95,4 +111,4 @@ The DX12 checks require a working graphics device and the game assets. Results a
 - `GameScene.cpp`, `Heightmap.cpp`, `TextureGen.cpp`: forest, weapon and procedural assets.
 - `Renderer.cpp`: DX12 resources and inline shaders used at runtime.
 
-The renderer remains intentionally small: one textured forward pipeline, alpha-tested foliage, CPU skinning and synchronous frames. Multiple large areas will need profiling and further asset/rendering work.
+The renderer uses textured forward shading, instanced vegetation, alpha-tested shadow maps, CPU skinning and synchronous frames. Multiple large areas will need profiling and further asset/rendering work.

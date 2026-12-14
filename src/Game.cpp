@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <string>
 #include <unordered_set>
+#include <stdexcept>
+#include <cstring>
 
 Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     GameLogToFile("Game constructor: start");
@@ -19,6 +21,14 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
     createGrass();
     GameLogToFile("Game constructor: grass created");
     createTrees();
+    if (!plants.empty()) {
+        // Both passes are recorded before submission. Never overwrite the
+        // shadow transforms with the smaller camera-visible list.
+        const size_t bytes = plants.size() * sizeof(XMFLOAT4X4);
+        visibleTransforms = renderer.createDynamicBuffer(bytes);
+        shadowTransforms = renderer.createDynamicBuffer(bytes);
+        if (!visibleTransforms || !shadowTransforms) throw std::runtime_error("Cannot allocate vegetation buffers");
+    }
     GameLogToFile("Game constructor: trees created");
     for (const Tree& t : trees) {
         float y = heightmap.heightAt(t.x, t.z);
@@ -77,14 +87,56 @@ void Game::drawStaticWorld(bool shadowPass) {
         BoundingFrustum::CreateFromMatrix(view, camera.getProjectionMatrix());
         view.Transform(frustum, XMMatrixInverse(nullptr, camera.getViewMatrix()));
     }
-    for (const PlantInstance& plant : plants) {
-        if (!shadowPass && !frustum.Intersects(plant.bounds)) continue;
-        XMMATRIX model = XMLoadFloat4x4(&plant.transform);
-        for (const Mesh& part : vegetation[plant.kind]) {
-            renderer.drawIndexed(part.vertexBuffer, part.indexBuffer, part.indexCount,
-                                 part.vertexCount, part.textureSRV, model);
+    auto& stats = shadowPass ? shadowStats : plantStats;
+    stats = {};
+    const XMVECTOR eye = camera.getPosition();
+    const float focalScale = XMVectorGetY(camera.getProjectionMatrix().r[1]);
+    for (auto& batch : plantBatches) batch.clear();
+    for (PlantInstance& plant : plants) {
+        size_t batch = plant.kind;
+        if (!shadowPass) {
+            if (!frustum.Intersects(plant.bounds)) continue;
+            // Estimate apparent size with the current FOV. Separate switch
+            // distances avoid flickering between meshes near the threshold.
+            const auto delta = XMVectorSubtract(XMLoadFloat3(&plant.bounds.Center), eye);
+            const float d2 = XMVectorGetX(XMVector3LengthSq(delta));
+            const float cutoff = plant.bounds.Radius * focalScale * (plant.distant ? 6.5f : 7.5f);
+            plant.distant = d2 > cutoff * cutoff && !vegetation[plant.kind + PlantCount].empty();
+            if (plant.distant) {
+                batch += PlantCount;
+                ++stats.distant;
+            }
         }
+        plantBatches[batch].push_back(plant.transform);
+        ++stats.visible;
     }
+    if (!stats.visible) return;
+
+    auto* buffer = shadowPass ? shadowTransforms.Get() : visibleTransforms.Get();
+    void* mapped = nullptr;
+    D3D12_RANGE noRead{};
+    if (FAILED(buffer->Map(0, &noRead, &mapped))) throw std::runtime_error("Cannot upload vegetation");
+    auto* dst = static_cast<XMFLOAT4X4*>(mapped);
+    for (const auto& batch : plantBatches) {
+        if (batch.empty()) continue;
+        std::memcpy(dst, batch.data(), batch.size() * sizeof(XMFLOAT4X4));
+        dst += batch.size();
+    }
+    buffer->Unmap(0, nullptr);
+
+    renderer.beginInstances(buffer);
+    uint32_t first = 0;
+    for (size_t i = 0; i < plantBatches.size(); ++i) {
+        const auto count = static_cast<uint32_t>(plantBatches[i].size());
+        if (!count) continue;
+        for (const Mesh& part : vegetation[i]) {
+            renderer.drawInstances(part, first, count);
+            ++stats.draws;
+            stats.triangles += count * (part.indexCount / 3);
+        }
+        first += count;
+    }
+    renderer.endInstances();
 }
 
 void Game::drawEnemies() {
@@ -105,7 +157,7 @@ void Game::drawEnemies() {
     }
 }
 
-void Game::render() {
+void Game::render(bool vsync) {
     renderer.beginFrame();
     XMMATRIX proj = camera.getProjectionMatrix();
     // Match the sky sun at (0,240,600). The low angle compresses the 240 m
@@ -140,9 +192,10 @@ void Game::render() {
     // Grass: only the clumps in view around the camera exist, rebuilt into one
     // dynamic buffer each frame and drawn as a single world-space batch.
     updateGrass();
-    if (grassMesh.indexCount > 0) {
-        renderer.drawIndexed(grassMesh.vertexBuffer, grassMesh.indexBuffer, grassMesh.indexCount,
-                             grassMesh.vertexCount, grassMesh.textureSRV, identity);
+    if (!grassTransforms.empty()) {
+        renderer.beginInstances(grassBuffer.Get());
+        renderer.drawInstances(grassMesh, 0, static_cast<uint32_t>(grassTransforms.size()));
+        renderer.endInstances();
     }
 
     drawEnemies();
@@ -183,5 +236,5 @@ void Game::render() {
         renderer.captureCurrentFrame(captureFilename);
     }
 
-    renderer.endFrame();
+    renderer.endFrame(vsync);
 }

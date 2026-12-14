@@ -25,6 +25,8 @@ struct ConstantBuffer {
     XMFLOAT4 sunDirection = {};
 };
 
+struct Mesh;
+
 class Renderer {
 public:
     Renderer(int width, int height, HWND hwnd);
@@ -36,7 +38,7 @@ public:
     void beginShadowPass(ShadowLayer layer);
     void endShadowPass(ShadowLayer layer);
     void beginColorPass();
-    void endFrame();
+    void endFrame(bool vsync);
     void clear(float r, float g, float b, float a);
 
     ID3D12Device2* getDevice() { return device.Get(); }
@@ -65,6 +67,11 @@ public:
         D3D12_GPU_DESCRIPTOR_HANDLE texture,
         const XMMATRIX& model
     );
+
+    // Slot 1 holds one row-major world matrix per instance.
+    void beginInstances(ID3D12Resource* transforms);
+    void drawInstances(const Mesh& mesh, uint32_t first, uint32_t count);
+    void endInstances();
 
     // Draws using the weapon constant buffer (view-space) so the mesh stays
     // fixed relative to the camera, like a first-person weapon.
@@ -123,7 +130,9 @@ private:
     ComPtr<ID3D12CommandAllocator> commandAllocator;
     ComPtr<ID3D12GraphicsCommandList> commandList;
     ComPtr<ID3D12RootSignature> rootSignature;
-    ComPtr<ID3D12PipelineState> pipelineState;
+    ComPtr<ID3D12PipelineState> pipelineState, instancePipeline, shadowInstancePipeline;
+    ComPtr<ID3DBlob> instanceVS, shadowInstanceVS;
+    bool shadowPass = false;
     ComPtr<ID3D12Resource> constantBuffer;
     ComPtr<ID3D12Resource> weaponConstantBuffer;
     ComPtr<ID3D12Resource> hudConstantBuffer;

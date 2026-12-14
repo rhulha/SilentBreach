@@ -4,6 +4,32 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <chrono>
+
+// Fixed poses, no gameplay updates. Warm up the cached shadow pass and
+// measure whole frames including the GPU fence with VSync disabled.
+bool Game::benchmarkVegetation() {
+    std::ofstream out("DirectXFPS_vegetation.csv");
+    out << "view,plants,draws,triangles,median_ms,p95_ms\n";
+    auto sample = [&](const char* name, float x, float z, float yaw) {
+        camera.reset(XMVectorSet(x, heightmap.heightAt(x,z) + eyeHeight, z, 1));
+        camera.rotate(0, yaw / 0.002f);
+        for (int i = 0; i < 10; ++i) render(false);
+        std::array<double, 120> times{};
+        for (double& ms : times) {
+            const auto start = std::chrono::steady_clock::now();
+            render(false);
+            ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        }
+        std::sort(times.begin(), times.end());
+        out << name << ',' << plantStats.visible << ',' << plantStats.draws << ',' << plantStats.triangles
+            << ',' << times[60] << ',' << times[113] << '\n';
+    };
+    sample("approach", 0, 0, 0);
+    sample("forest", 0, 0, -XM_PIDIV2);
+    sample("camp", 0, 32, 0);
+    return out.good() && plantStats.draws > 0;
+}
 
 bool Game::runEncounterChecks() {
     std::ofstream log("DirectXFPS_checks.log", std::ios::trunc);
@@ -396,6 +422,26 @@ bool Game::runEncounterChecks() {
         check(file && file.tellg()>1024,name);
     };
     capture("screenshots/encounter-approach.bmp");
+    check(shadowStats.visible == plants.size() && shadowStats.draws == 6 && !shadowStats.distant,
+          "cached shadows batch all full-detail plants including off-camera casters");
+    bool lodReady = true;
+    for (size_t kind = 0; kind < PlantCount; ++kind) {
+        const auto& full = vegetation[kind];
+        const auto& lod = vegetation[kind + PlantCount];
+        lodReady &= !full.empty() && full.size() == lod.size();
+        for (size_t i = 0; i < std::min(full.size(), lod.size()); ++i)
+            lodReady &= lod[i].indexCount < full[i].indexCount &&
+                        lod[i].textureSRV.ptr == full[i].textureSRV.ptr;
+    }
+    check(lodReady, "reduced meshes use fewer triangles and share full-detail textures");
+    check(plantStats.visible < plants.size() && plantStats.distant > 0 &&
+          plantStats.distant < plantStats.visible && plantStats.draws > 0 && plantStats.draws <= 12,
+          "camera pass culls plants and batches both detail levels by material");
+    check(!grassTransforms.empty() && grassTransforms.size() < kGrassMaxClumps &&
+          grassMesh.vertexCount == 8, "visible grass instances share one crossed card mesh");
+    showPerformance = true;
+    capture("screenshots/vegetation-stats.bmp");
+    showPerformance = false;
     playerAt(0,32);
     notificationTime=0;
     capture("screenshots/encounter-camp.bmp");

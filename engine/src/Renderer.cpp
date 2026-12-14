@@ -1,4 +1,5 @@
 #include "Renderer.h"
+#include "Mesh.h"
 #include <d3dcompiler.h>
 #include <stdexcept>
 #include <cstring>
@@ -389,15 +390,31 @@ struct VS_OUTPUT {
 };
 )";
     const std::string vsCode = shared + R"(
+#ifndef INSTANCED
 cbuffer ModelBuffer : register(b1) {
     float4x4 model;
 };
+#endif
 
 struct VS_INPUT {
     float3 position : POSITION;
     float2 uv : TEXCOORD0;
     float3 normal : NORMAL;
+#ifdef INSTANCED
+    float4 row0 : INSTANCE0;
+    float4 row1 : INSTANCE1;
+    float4 row2 : INSTANCE2;
+    float4 row3 : INSTANCE3;
+#endif
 };
+
+float4x4 worldMatrix(VS_INPUT input) {
+#ifdef INSTANCED
+    return float4x4(input.row0, input.row1, input.row2, input.row3);
+#else
+    return model;
+#endif
+}
 
 struct DepthOutput {
     float4 position : SV_POSITION;
@@ -406,7 +423,7 @@ struct DepthOutput {
 
 DepthOutput shadow(VS_INPUT input) {
     DepthOutput output;
-    output.position = mul(mul(float4(input.position, 1), model), lightViewProjection);
+    output.position = mul(mul(float4(input.position, 1), worldMatrix(input)), lightViewProjection);
     output.uv = input.uv;
     return output;
 }
@@ -414,7 +431,8 @@ DepthOutput shadow(VS_INPUT input) {
 VS_OUTPUT main(VS_INPUT input) {
     VS_OUTPUT output;
     float4 pos = float4(input.position, 1.0f);
-    pos = mul(pos, model);
+    float4x4 world = worldMatrix(input);
+    pos = mul(pos, world);
     output.lightPos = mul(pos, lightViewProjection);
     pos = mul(pos, view);
     output.viewDist = length(pos.xyz); // radial, so the fog cut is view-angle independent
@@ -423,7 +441,7 @@ VS_OUTPUT main(VS_INPUT input) {
     output.uv = input.uv;
     // Model matrices are rotation + uniform scale, so transforming the normal
     // by the model matrix keeps its direction; the pixel shader normalizes.
-    output.normal = mul(float4(input.normal, 0.0f), model).xyz;
+    output.normal = mul(float4(input.normal, 0.0f), world).xyz;
     return output;
 }
 )";
@@ -501,13 +519,20 @@ float4 main(VS_OUTPUT input) : SV_TARGET {
     compile(psCode, "main", "ps_5_0", psBlob);
     compile(vsCode, "shadow", "vs_5_0", shadowVS);
     compile(psCode, "shadow", "ps_5_0", shadowPS);
+    const auto instanced = "#define INSTANCED 1\n" + vsCode;
+    compile(instanced, "main", "vs_5_0", instanceVS);
+    compile(instanced, "shadow", "vs_5_0", shadowInstanceVS);
 }
 
 void Renderer::createPipelineState() {
     D3D12_INPUT_ELEMENT_DESC inputLayout[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}};
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+        {"INSTANCE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"INSTANCE", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"INSTANCE", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+        {"INSTANCE", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1}};
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
     psoDesc.pRootSignature = rootSignature.Get();
@@ -534,6 +559,15 @@ void Renderer::createPipelineState() {
     if (FAILED(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipelineState))))
         throw std::runtime_error("Cannot create color pipeline");
 
+    auto createInstanced = [&](ID3DBlob* vs, ComPtr<ID3D12PipelineState>& pipeline) {
+        auto desc = psoDesc;
+        desc.InputLayout.NumElements = _countof(inputLayout);
+        desc.VS = {vs->GetBufferPointer(), vs->GetBufferSize()};
+        if (FAILED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pipeline))))
+            throw std::runtime_error("Cannot create instanced pipeline");
+    };
+    createInstanced(instanceVS.Get(), instancePipeline);
+
     psoDesc.VS = {shadowVS->GetBufferPointer(), shadowVS->GetBufferSize()};
     psoDesc.PS = {shadowPS->GetBufferPointer(), shadowPS->GetBufferSize()};
     psoDesc.NumRenderTargets = 0;
@@ -542,6 +576,7 @@ void Renderer::createPipelineState() {
     psoDesc.RasterizerState.DepthBiasClamp = 0.0015f;
     if (FAILED(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&shadowPipeline))))
         throw std::runtime_error("Cannot create shadow pipeline");
+    createInstanced(shadowInstanceVS.Get(), shadowInstancePipeline);
 }
 
 void Renderer::finishInitialization() {
@@ -571,6 +606,7 @@ void Renderer::beginFrame() {
 }
 
 void Renderer::beginShadowPass(ShadowLayer layer) {
+    shadowPass = true;
     const auto i = static_cast<unsigned>(layer);
     D3D12_RESOURCE_BARRIER barrier = {};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
@@ -597,6 +633,7 @@ void Renderer::endShadowPass(ShadowLayer layer) {
 }
 
 void Renderer::beginColorPass() {
+    shadowPass = false;
     commandList->SetPipelineState(pipelineState.Get());
     commandList->SetGraphicsRootDescriptorTable(3, shadowSrvs);
 
@@ -805,7 +842,7 @@ void Renderer::flushPendingCaptures() {
     pendingCaptures.clear();
 }
 
-void Renderer::endFrame() {
+void Renderer::endFrame(bool vsync) {
     D3D12_RESOURCE_BARRIER barrier = {};
     barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
     barrier.Transition.pResource = renderTargets[frameIndex].Get();
@@ -817,7 +854,7 @@ void Renderer::endFrame() {
     ID3D12CommandList* lists[] = {commandList.Get()};
     commandQueue->ExecuteCommandLists(1, lists);
 
-    swapChain->Present(1, 0);
+    swapChain->Present(vsync ? 1 : 0, 0);
 
     uint64_t currentFence = fenceValue;
     commandQueue->Signal(fence.Get(), currentFence);
@@ -1066,7 +1103,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE Renderer::createTextureSRV(ID3D12Resource* texture) 
 static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* vertexBuffer,
                        ID3D12Resource* indexBuffer, uint32_t indexCount, uint32_t vertexCount,
                        D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle, D3D12_GPU_DESCRIPTOR_HANDLE texture,
-                       const XMMATRIX& model) {
+                       const XMMATRIX* model, UINT first = 0, UINT count = 1) {
     D3D12_VERTEX_BUFFER_VIEW vbv = {};
     vbv.BufferLocation = vertexBuffer->GetGPUVirtualAddress();
     vbv.SizeInBytes = vertexCount * sizeof(Vertex);
@@ -1083,31 +1120,48 @@ static void recordDraw(ID3D12GraphicsCommandList* commandList, ID3D12Resource* v
 
     commandList->SetGraphicsRootDescriptorTable(0, cbvHandle);
     commandList->SetGraphicsRootDescriptorTable(1, texture);
-    XMMATRIX modelT = XMMatrixTranspose(model);
-    commandList->SetGraphicsRoot32BitConstants(2, 16, &modelT, 0);
+    if (model) {
+        XMMATRIX modelT = XMMatrixTranspose(*model);
+        commandList->SetGraphicsRoot32BitConstants(2, 16, &modelT, 0);
+    }
+    commandList->DrawIndexedInstanced(indexCount, count, 0, 0, first);
+}
 
-    commandList->DrawIndexedInstanced(indexCount, 1, 0, 0, 0);
+void Renderer::beginInstances(ID3D12Resource* transforms) {
+    commandList->SetPipelineState(shadowPass ? shadowInstancePipeline.Get() : instancePipeline.Get());
+    D3D12_VERTEX_BUFFER_VIEW stream{transforms->GetGPUVirtualAddress(),
+        static_cast<UINT>(transforms->GetDesc().Width), sizeof(XMFLOAT4X4)};
+    commandList->IASetVertexBuffers(1, 1, &stream);
+}
+
+void Renderer::drawInstances(const Mesh& mesh, uint32_t first, uint32_t count) {
+    recordDraw(commandList.Get(), mesh.vertexBuffer, mesh.indexBuffer, mesh.indexCount, mesh.vertexCount,
+               srvHeap->GetGPUDescriptorHandleForHeapStart(), mesh.textureSRV, nullptr, first, count);
+}
+
+void Renderer::endInstances() {
+    commandList->SetPipelineState(shadowPass ? shadowPipeline.Get() : pipelineState.Get());
 }
 
 void Renderer::drawIndexed(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
                            uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture,
                            const XMMATRIX& model) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, model);
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, &model);
 }
 
 void Renderer::drawIndexedWeapon(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
                                  uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     cbvHandle.ptr += srvDescriptorSize;
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture,
-               XMMatrixIdentity());
+    const auto identity = XMMatrixIdentity();
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, &identity);
 }
 
 void Renderer::drawIndexedHud(ID3D12Resource* vertexBuffer, ID3D12Resource* indexBuffer,
                               uint32_t indexCount, uint32_t vertexCount, D3D12_GPU_DESCRIPTOR_HANDLE texture) {
     D3D12_GPU_DESCRIPTOR_HANDLE cbvHandle = srvHeap->GetGPUDescriptorHandleForHeapStart();
     cbvHandle.ptr += 2 * srvDescriptorSize;
-    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture,
-               XMMatrixIdentity());
+    const auto identity = XMMatrixIdentity();
+    recordDraw(commandList.Get(), vertexBuffer, indexBuffer, indexCount, vertexCount, cbvHandle, texture, &identity);
 }

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <string>
 #include <random>
+#include <stdexcept>
 
 // Box with independent half-extents. Each face maps to a fixed row of the
 // gunmetal gradient so up-facing faces look lit and down-facing ones shaded.
@@ -97,50 +98,49 @@ void Game::createTerrain() {
     meshes.push_back(createMesh(renderer,verts, idx, GameTextures::generateGrass(128)));
 }
 
-// Deterministic random per placement-grid cell, so a clump keeps the same
-// position, size and yaw no matter where the player is standing when it gets
-// regenerated — without this the whole field would swim as the camera moves.
+// Preserve the original placement hash with defined 32-bit wraparound.
 static float cellRand(int ix, int iz, int salt) {
-    int n = ix * 374761393 + iz * 668265263 + salt * 1442695041;
-    n = (n ^ (n >> 13)) * 1274126177;
-    n = n ^ (n >> 16);
+    int32_t n = ix * 374761393u + iz * 668265263u + salt * 1442695041u;
+    n = (n ^ (n >> 13)) * 1274126177u;
+    n ^= n >> 16;
     return (n & 0x7fffffff) / float(0x7fffffff);
 }
 
-// Index buffer and texture for the maximum clump count; the vertex buffer is
-// dynamic and refilled by updateGrass each frame.
 void Game::createGrass() {
-    std::vector<uint32_t> idx;
-    idx.reserve((size_t)kGrassMaxClumps * 12);
-    for (int c = 0; c < kGrassMaxClumps; c++) {
-        for (int q = 0; q < 2; q++) {
-            uint32_t b = (uint32_t)c * 8 + q * 4;
-            idx.insert(idx.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+    const XMFLOAT3 up(0, 1, 0);
+    grassMesh = createMesh(renderer, {
+        {{-1,0,0},{0,1},up}, {{1,0,0},{1,1},up}, {{1,1,0},{1,0},up}, {{-1,1,0},{0,0},up},
+        {{0,0,-1},{0,1},up}, {{0,0,1},{1,1},up}, {{0,1,1},{1,0},up}, {{0,1,-1},{0,0},up}},
+        {0,1,2,0,2,3,4,5,6,4,6,7}, GameTextures::generateGrassBlade(128));
+    grassBuffer = renderer.createDynamicBuffer(kGrassMaxClumps * sizeof(XMFLOAT4X4));
+    if (!grassBuffer) throw std::runtime_error("Cannot allocate grass instance buffer");
+    grassTransforms.reserve(kGrassMaxClumps);
+
+    // Terrain and roots never move. Cache the expensive height and rotation
+    // calculations once, then scan just the camera's neighborhood each frame.
+    const float limit = heightmap.worldSize() * 0.5f - 1.0f;
+    grassHalfGrid = static_cast<int>(ceilf(limit / grassSpacing));
+    const int stride = 2 * grassHalfGrid;
+    grassCells.resize(stride * stride);
+    for (int j = -grassHalfGrid; j < grassHalfGrid; ++j) {
+        for (int i = -grassHalfGrid; i < grassHalfGrid; ++i) {
+            const float x = (i + cellRand(i, j, 0)) * grassSpacing;
+            const float z = (j + cellRand(i, j, 1)) * grassSpacing;
+            if (fabsf(x) > limit || fabsf(z) > limit) continue;
+            if (fabsf(x) < 21.0f && z > 25.0f && z < 67.0f) continue;
+            if (fabsf(x) < 2.5f && z > -6.0f && z < 26.0f) continue;
+            if (x > -27.0f && x < -19.0f && z > 44.0f && z < 48.0f) continue;
+            const float scale = 0.72f + cellRand(i, j, 2) * 0.55f;
+            const float yaw = cellRand(i, j, 3) * XM_2PI;
+            grassCells[(j + grassHalfGrid)*stride + i + grassHalfGrid] = {
+                x, heightmap.heightAt(x,z), z, cosf(yaw)*0.17f*scale, sinf(yaw)*0.17f*scale, 0.50f*scale};
         }
     }
-    grassMesh.indexBuffer = renderer.createIndexBuffer(idx.data(), idx.size() * sizeof(uint32_t)).Detach();
-    grassMesh.vertexBuffer = renderer.createDynamicBuffer((size_t)kGrassMaxClumps * 8 * sizeof(Vertex)).Detach();
-
-    Texture tex = GameTextures::generateGrassBlade(128);
-    grassMesh.texture = renderer.createTexture(tex.data.data(), tex.width, tex.height).Detach();
-    grassMesh.textureSRV = renderer.createTextureSRV(grassMesh.texture);
-    grassVerts.reserve((size_t)kGrassMaxClumps * 8);
 }
 
-// Rebuilds the grass field around the camera. Two things keep the cost bounded
-// without a visible boundary:
-//   * only clumps inside the camera's side/top/bottom frustum planes are
-//     emitted. Because this is re-evaluated against the *current* camera every
-//     frame, geometry never pops: whatever turns into view was regenerated the
-//     same frame it became visible, and the discarded clumps were off screen.
-//   * clumps shrink smoothly to zero between grassFadeStart and grassMaxDist.
-//     The engine's PSO has no alpha blending, so this scale-out stands in for
-//     an alpha fade — the far blades sink into the terrain instead of the whole
-//     field ending on a hard circle.
+// Cull off-screen clumps and shrink distant ones into the ground.
 void Game::updateGrass() {
-    grassVerts.clear();
-    grassMesh.indexCount = 0;
-    grassMesh.vertexCount = 0;
+    grassTransforms.clear();
 
     XMVECTOR camPos = camera.getPosition();
     float camX = XMVectorGetX(camPos);
@@ -163,22 +163,16 @@ void Game::updateGrass() {
     }
     const float cullMargin = 0.8f; // clump half-extent, so nothing clips at the screen edge
 
-    float limit = heightmap.worldSize() * 0.5f - 1.0f;
-    int i0 = (int)floorf((camX - grassMaxDist) / grassSpacing);
-    int i1 = (int)floorf((camX + grassMaxDist) / grassSpacing);
-    int j0 = (int)floorf((camZ - grassMaxDist) / grassSpacing);
-    int j1 = (int)floorf((camZ + grassMaxDist) / grassSpacing);
-    const XMFLOAT3 up(0.0f, 1.0f, 0.0f); // lit like the terrain it grows out of
-
-    for (int j = j0; j <= j1 && (int)grassVerts.size() < kGrassMaxClumps * 8; j++) {
-        for (int i = i0; i <= i1 && (int)grassVerts.size() < kGrassMaxClumps * 8; i++) {
-            float x = ((float)i + cellRand(i, j, 0)) * grassSpacing;
-            float z = ((float)j + cellRand(i, j, 1)) * grassSpacing;
-            if (fabsf(x) > limit || fabsf(z) > limit) continue;
-            if (fabsf(x) < 21.0f && z > 25.0f && z < 67.0f) continue;
-            if (fabsf(x) < 2.5f && z > -6.0f && z < 26.0f) continue;
-            if (x > -27.0f && x < -19.0f && z > 44.0f && z < 48.0f) continue;
-
+    const int stride = 2 * grassHalfGrid;
+    auto cell = [&](float p) {
+        return std::clamp(static_cast<int>(floorf(p/grassSpacing)) + grassHalfGrid, 0, stride-1);
+    };
+    const int i0 = cell(camX - grassMaxDist), i1 = cell(camX + grassMaxDist);
+    const int j0 = cell(camZ - grassMaxDist), j1 = cell(camZ + grassMaxDist);
+    for (int j = j0; j <= j1 && grassTransforms.size() < kGrassMaxClumps; ++j) {
+        for (int i = i0; i <= i1 && grassTransforms.size() < kGrassMaxClumps; ++i) {
+            const auto& [x, gy, z, widthX, widthZ, height] = grassCells[j*stride + i];
+            if (height == 0) continue;
             float dx = x - camX, dz = z - camZ;
             float dist = sqrtf(dx * dx + dz * dz);
             if (dist > grassMaxDist) continue;
@@ -188,7 +182,6 @@ void Game::updateGrass() {
             fade = fade * fade * (3.0f - 2.0f * fade);
             if (fade < 0.02f) continue;
 
-            float gy = heightmap.heightAt(x, z);
             float my = gy + 0.25f;
             bool visible = true;
             for (const float* p : planes) {
@@ -196,28 +189,16 @@ void Game::updateGrass() {
             }
             if (!visible) continue;
 
-            float s = (0.72f + cellRand(i, j, 2) * 0.55f) * fade;
-            float bh = 0.50f * s;
-            float bw = 0.17f * s;
-            float yaw = cellRand(i, j, 3) * XM_2PI;
-            float y0 = gy - 0.05f; // sunk slightly so the roots never float
-            float y1 = gy + bh;
-            for (int k = 0; k < 2; k++) { // crossed cards, so a clump has volume from any angle
-                float a = yaw + k * XM_PIDIV2;
-                float ox = cosf(a) * bw, oz = sinf(a) * bw;
-                grassVerts.push_back({XMFLOAT3(x - ox, y0, z - oz), XMFLOAT2(0.0f, 1.0f), up});
-                grassVerts.push_back({XMFLOAT3(x + ox, y0, z + oz), XMFLOAT2(1.0f, 1.0f), up});
-                grassVerts.push_back({XMFLOAT3(x + ox, y1, z + oz), XMFLOAT2(1.0f, 0.0f), up});
-                grassVerts.push_back({XMFLOAT3(x - ox, y1, z - oz), XMFLOAT2(0.0f, 0.0f), up});
-            }
+            // Keep the bottom 5 cm buried, even as the blades fade out.
+            grassTransforms.emplace_back(
+                widthX*fade, 0.0f, widthZ*fade, 0.0f,
+                0.0f, height*fade + 0.05f, 0.0f, 0.0f,
+                -widthZ*fade, 0.0f, widthX*fade, 0.0f,
+                x, gy - 0.05f, z, 1.0f);
         }
     }
-
-    if (grassVerts.empty()) return;
-    grassMesh.vertexCount = (uint32_t)grassVerts.size();
-    grassMesh.indexCount = grassMesh.vertexCount / 8 * 12;
-    renderer.updateDynamicBuffer(grassMesh.vertexBuffer, grassVerts.data(),
-                                 grassVerts.size() * sizeof(Vertex));
+    renderer.updateDynamicBuffer(grassBuffer.Get(), grassTransforms.data(),
+                                 grassTransforms.size() * sizeof(XMFLOAT4X4));
 }
 
 void Game::createTrees() {
@@ -236,42 +217,65 @@ void Game::createTrees() {
             continue;
         }
 
-        std::vector<GltfMat> globals;
-        poseAnimation(model, -1, 0.0f, globals);
-
-        // Bake node transforms and convert to the left-handed world.
-        std::vector<std::vector<Vertex>> partVerts(model.meshes.size());
         std::vector<XMFLOAT3> points;
-        for (size_t mi = 0; mi < model.meshes.size(); mi++) {
-            const SkinnedMesh& sm = model.meshes[mi];
-            const GltfMat& g = globals[sm.node];
-            partVerts[mi].resize(sm.vertices.size());
-            for (size_t i = 0; i < sm.vertices.size(); i++) {
-                const XMFLOAT3& p = sm.vertices[i].position;
-                float wx = g[0] * p.x + g[4] * p.y + g[8] * p.z + g[12];
-                float wy = g[1] * p.x + g[5] * p.y + g[9] * p.z + g[13];
-                float wz = g[2] * p.x + g[6] * p.y + g[10] * p.z + g[14];
-                const XMFLOAT3& n = sm.vertices[i].normal;
-                float nx = g[0] * n.x + g[4] * n.y + g[8] * n.z;
-                float ny = g[1] * n.x + g[5] * n.y + g[9] * n.z;
-                float nz = g[2] * n.x + g[6] * n.y + g[10] * n.z;
-                partVerts[mi][i] = {XMFLOAT3(wx, wy, -wz), sm.vertices[i].uv, XMFLOAT3(nx, ny, -nz)};
-                points.push_back(partVerts[mi][i].position);
-            }
-        }
-        if (points.empty()) continue;
-        BoundingSphere::CreateFromPoints(bounds[kind], points.size(), points.data(), sizeof(XMFLOAT3));
+        auto vertices = [&](const SkinnedModel& source) {
+            std::vector<GltfMat> globals;
+            poseAnimation(source, -1, 0.0f, globals);
 
-        // One embedded texture per material. createMesh retains the texture
-        // alongside its buffers so it is released with the rest of the scene.
+            // Bake node transforms and convert to the left-handed world.
+            std::vector<std::vector<Vertex>> partVerts(source.meshes.size());
+            for (size_t mi = 0; mi < source.meshes.size(); mi++) {
+                const SkinnedMesh& sm = source.meshes[mi];
+                const GltfMat& g = globals[sm.node];
+                partVerts[mi].resize(sm.vertices.size());
+                for (size_t i = 0; i < sm.vertices.size(); i++) {
+                    const XMFLOAT3& p = sm.vertices[i].position;
+                    float wx = g[0] * p.x + g[4] * p.y + g[8] * p.z + g[12];
+                    float wy = g[1] * p.x + g[5] * p.y + g[9] * p.z + g[13];
+                    float wz = g[2] * p.x + g[6] * p.y + g[10] * p.z + g[14];
+                    const XMFLOAT3& n = sm.vertices[i].normal;
+                    float nx = g[0] * n.x + g[4] * n.y + g[8] * n.z;
+                    float ny = g[1] * n.x + g[5] * n.y + g[9] * n.z;
+                    float nz = g[2] * n.x + g[6] * n.y + g[10] * n.z;
+                    partVerts[mi][i] = {XMFLOAT3(wx, wy, -wz), sm.vertices[i].uv, XMFLOAT3(nx, ny, -nz)};
+                    points.push_back(partVerts[mi][i].position);
+                }
+            }
+            return partVerts;
+        };
+        auto full = vertices(model);
+        if (points.empty()) continue;
         for (size_t mi = 0; mi < model.meshes.size(); ++mi) {
             const SkinnedMesh& sm = model.meshes[mi];
             if (sm.imageIndex < 0 || sm.imageIndex >= static_cast<int>(model.images.size())) continue;
             const auto& image = model.images[sm.imageIndex];
             if (image.pixels.empty() || sm.indices.empty()) continue;
-            vegetation[kind].push_back(createMesh(renderer, partVerts[mi], sm.indices,
+            vegetation[kind].push_back(createMesh(renderer, full[mi], sm.indices,
                 Texture{image.pixels, image.width, image.height}));
         }
+
+        // The generator exports the same part order at both resolutions.
+        // Missing or incomplete LOD files fall back to full detail.
+        SkinnedModel lod;
+        std::string lodFile(file);
+        lodFile.insert(lodFile.rfind('.'), "_lod");
+        if (loadSkinnedGlb(lodFile, lod) && lod.meshes.size() == vegetation[kind].size() &&
+            std::all_of(lod.meshes.begin(), lod.meshes.end(), [](const SkinnedMesh& m) {
+                return !m.vertices.empty() && !m.indices.empty();
+            })) {
+            auto reduced = vertices(lod);
+            for (size_t mi = 0; mi < lod.meshes.size(); ++mi) {
+                const auto& indices = lod.meshes[mi].indices;
+                Mesh mesh{};
+                mesh.textureSRV = vegetation[kind][mi].textureSRV;
+                mesh.vertexCount = static_cast<uint32_t>(reduced[mi].size());
+                mesh.indexCount = static_cast<uint32_t>(indices.size());
+                mesh.vertexBuffer = renderer.createVertexBuffer(reduced[mi].data(), reduced[mi].size()*sizeof(Vertex)).Detach();
+                mesh.indexBuffer = renderer.createIndexBuffer(indices.data(), indices.size()*sizeof(uint32_t)).Detach();
+                vegetation[kind + PlantCount].push_back(mesh);
+            }
+        }
+        BoundingSphere::CreateFromPoints(bounds[kind], points.size(), points.data(), sizeof(XMFLOAT3));
         GameLogToFile((std::string("createTrees: loaded ") + file).c_str());
     }
     std::mt19937 seed(31279);

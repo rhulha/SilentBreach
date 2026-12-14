@@ -29,6 +29,17 @@ void Game::resetEncounter() {
 }
 
 void Game::update(float dt, const Input& input) {
+    // Count wall-clock frames before clamping the simulation step.
+    fpsTime += dt;
+    ++fpsFrames;
+    if (fpsTime >= 0.5f) {
+        fps = static_cast<int>(std::round(fpsFrames / fpsTime));
+        fpsTime = 0;
+        fpsFrames = 0;
+    }
+    const bool performance = input.isKeyPressed(VK_F3);
+    if (performance && !previousPerformance) showPerformance = !showPerformance;
+    previousPerformance = performance;
     dt = std::clamp(dt, 0.0f, 0.05f);
     bool fire = input.isKeyPressed(VK_LBUTTON), reload = input.isKeyPressed('R');
     bool jump = input.isKeyPressed(VK_SPACE), takedown = input.isKeyPressed('F');

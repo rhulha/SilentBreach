@@ -285,6 +285,17 @@ void Game::drawHudText() {
         }
     }
 
+    if (showPerformance) {
+        rect(28, 146, 264, 112, Panel);
+        rect(28, 146, 3, 112, Green, detailDepth);
+        text("FPS " + (fps ? std::to_string(fps) : std::string("--")), 44, 156);
+        text("PLANTS " + std::to_string(plantStats.visible) + "  LOD " +
+             std::to_string(plantStats.distant), 44, 184, 0.77f);
+        text("DRAWS " + std::to_string(plantStats.draws) + "  TRIS " +
+             std::to_string(plantStats.triangles/1000) + "K", 44, 208, 0.77f);
+        text("GRASS " + std::to_string(grassTransforms.size()), 44, 232, 0.77f);
+    }
+
     auto draw = [&](Mesh& mesh, const std::vector<Vertex>& vertices,
                     const std::vector<uint32_t>& indices) {
         if (indices.empty()) return;

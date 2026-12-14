@@ -51,7 +51,8 @@ public:
     ~Game();
 
     void update(float dt, const Input& input);
-    void render();
+    void render(bool vsync = true);
+    bool benchmarkVegetation();
     bool runEncounterChecks();
     bool capturesMouse() const { return !paused && mission == MissionState::Playing; }
 
@@ -97,10 +98,15 @@ private:
     WorldCollision world;
     std::vector<Mesh> meshes, skyMeshes;
 
-    // Grass is not stored as a world mesh: only the clumps around the camera
-    // exist, rebuilt into a dynamic vertex buffer every frame (see updateGrass).
+    // A single crossed-card mesh is reused for every visible clump.
     Mesh grassMesh;
-    std::vector<Vertex> grassVerts;
+    ComPtr<ID3D12Resource> grassBuffer;
+    std::vector<XMFLOAT4X4> grassTransforms;
+    struct GrassCell {
+        float x, y, z, widthX, widthZ, height;
+    };
+    std::vector<GrassCell> grassCells;
+    int grassHalfGrid = 0;
 
     std::vector<Tree> trees;
     enum Plant { Palm, Ceiba, Heliconia, Fern, PlantCount };
@@ -108,9 +114,21 @@ private:
         Plant kind;
         XMFLOAT4X4 transform;
         BoundingSphere bounds;
+        bool distant = false;
     };
-    std::array<std::vector<Mesh>, PlantCount> vegetation;
+    // First half holds full meshes, second half shares their textures at lower detail.
+    static constexpr int plantBatchCount = 2 * PlantCount;
+    std::array<std::vector<Mesh>, plantBatchCount> vegetation;
     std::vector<PlantInstance> plants;
+    std::array<std::vector<XMFLOAT4X4>, plantBatchCount> plantBatches;
+    ComPtr<ID3D12Resource> visibleTransforms, shadowTransforms;
+    struct VegetationStats {
+        unsigned visible = 0, draws = 0, triangles = 0;
+        unsigned distant = 0;
+    } plantStats, shadowStats;
+    bool showPerformance = false, previousPerformance = false;
+    float fpsTime = 0;
+    int fpsFrames = 0, fps = 0;
 
     std::vector<Mesh> enemyParts;          // shared index buffers/textures per model mesh
     std::vector<ID3D12Resource*> enemyTextures;
@@ -177,7 +195,7 @@ private:
     const float reloadDuration = 1.1f;
     static const int kHudMaxQuads = 2048;
 
-    static const int kGrassMaxClumps = 7000; // vertex/index budget for one frame
+    static const int kGrassMaxClumps = 7000; // visible instance capacity
     const float grassSpacing = 0.6f;   // jittered placement grid, ~2.8 clumps/m²
     const float grassMaxDist = 36.0f;  // nothing is generated past this
     const float grassFadeStart = 24.0f;// clumps shrink to nothing between here and grassMaxDist

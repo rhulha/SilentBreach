@@ -9,11 +9,12 @@
 std::ofstream g_debugLog("DirectXFPS_debug.log");
 
 int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
+    const bool benchmark = std::string(arguments).find("--benchmark-vegetation") != std::string::npos;
     const bool selfTest = std::string(arguments).find("--self-test") != std::string::npos;
     try {
         g_debugLog << "Starting app..." << std::endl << std::flush;
         OutputDebugStringA("Creating window...\n");
-        Window window(1280, 720, "Silent Breach - Jungle Lab", !selfTest);
+        Window window(1280, 720, "Silent Breach - Jungle Lab", !selfTest && !benchmark);
         g_debugLog << "Window created" << std::endl << std::flush;
 
         g_debugLog << "Creating renderer..." << std::endl << std::flush;
@@ -28,6 +29,7 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
         g_debugLog << "Creating game..." << std::endl << std::flush;
         Game game(renderer);
         g_debugLog << "Game created" << std::endl << std::flush;
+        if (benchmark) return game.benchmarkVegetation() ? 0 : 2;
         if (selfTest) return game.runEncounterChecks() ? 0 : 2;
 
         g_debugLog << "Registering window..." << std::endl << std::flush;
@@ -109,12 +111,12 @@ int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR arguments, int) {
         g_debugLog << msg << std::endl << std::flush;
         OutputDebugStringA(msg.c_str());
         OutputDebugStringA("\n");
-        if (!selfTest) MessageBoxA(nullptr, e.what(), "DirectXFPS Error", MB_OK | MB_ICONERROR);
+        if (!selfTest && !benchmark) MessageBoxA(nullptr, e.what(), "DirectXFPS Error", MB_OK | MB_ICONERROR);
         return 1;
     } catch (...) {
         g_debugLog << "UNKNOWN EXCEPTION CAUGHT" << std::endl << std::flush;
         OutputDebugStringA("Unknown exception caught\n");
-        if (!selfTest) MessageBoxA(nullptr, "Unknown error occurred", "DirectXFPS Error", MB_OK | MB_ICONERROR);
+        if (!selfTest && !benchmark) MessageBoxA(nullptr, "Unknown error occurred", "DirectXFPS Error", MB_OK | MB_ICONERROR);
         return 1;
     }
 }

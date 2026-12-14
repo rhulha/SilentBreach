@@ -98,7 +98,8 @@ def spray():
 
 
 class Part:
-    def __init__(self):
+    def __init__(self, full=True):
+        self.lod = Part(False) if full else None
         self.vertices, self.uv, self.normals, self.faces = [], [], [], []
 
     def grid(self, rows, cols, vertex):
@@ -122,6 +123,9 @@ class Part:
             n = u*cos(2*pi*s) + v*sin(2*pi*s)
             return a+(b-a)*t+n*(r+(end-r)*t), n, (s, t*np.linalg.norm(b-a)/2)
         self.grid(1, sides, vertex)
+        # Thin hanging vines disappear at distance. Keep all structural branches.
+        if r >= .1:
+            self.lod.grid(1, max(4, sides//2), vertex)
 
     def leaf(self, base, angle, reach, height, arch, width, segments=7):
         # Arched midrib, folded blade and drooping tips.
@@ -135,6 +139,7 @@ class Part:
             n = unit(up - out*slope + right*(offset*.63-roll)) + up*.36
             return p, n, (.002+s*.996, .002+t*.996)
         self.grid(segments, 2, vertex)
+        self.lod.grid(max(2, segments//3), 2, vertex)
 
     def mesh(self, image):
         mat = trimesh.visual.material.PBRMaterial(baseColorTexture=image, doubleSided=True,
@@ -145,11 +150,14 @@ class Part:
 
 
 def save(name, *parts):
-    scene = trimesh.Scene()
-    for part, image in parts:
-        scene.add_geometry(part.mesh(image))
-    scene.export(OUT / (name + ".glb"))
-    print(name, sum(len(p.faces) for p, _ in parts), "triangles")
+    # Both files use the same material order. Distant meshes only need UVs,
+    # as the renderer reuses the full-detail material textures.
+    for suffix in ("", "_lod"):
+        scene = trimesh.Scene()
+        for part, image in parts:
+            scene.add_geometry(part.lod.mesh(None) if suffix else part.mesh(image))
+        scene.export(OUT / (name + suffix + ".glb"))
+        print(name + suffix, len(scene.triangles), "triangles")
 
 def palm():
     wood, leaves = Part(), Part()
@@ -193,6 +201,8 @@ def ceiba():
                     p += radial(angle+pi/2)*(s-.5)*3.1
                     return p, up*(.8 + high*.28) + d*(.24 + t), (s, t)
                 leaves.grid(2, 1, card)
+                if j % 3 != 1:
+                    leaves.lod.grid(2, 1, card)
     # Lianas drape between forks, with a handful of free-hanging strands.
     for i, a in enumerate(forks):
         b = forks[(i+3) % len(forks)]
