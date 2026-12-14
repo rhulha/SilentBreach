@@ -395,7 +395,40 @@ bool Game::runEncounterChecks() {
     capture("screenshots/guard-death-impact.bmp");
     updateEnemyDeaths(2.0f);
     capture("screenshots/guard-death-settled.bmp");
+    // Sample small patches of the same gravel in the fixed camera captures.
+    // The renderer writes uncompressed, top-down 32-bit BMPs. Use relative
+    // coordinates because the client area can vary with window decoration.
+    auto brightness = [](const char* path, float u, float v) {
+        std::ifstream bmp(path, std::ios::binary);
+        BITMAPFILEHEADER file{};
+        BITMAPINFOHEADER info{};
+        bmp.read(reinterpret_cast<char*>(&file), sizeof(file));
+        bmp.read(reinterpret_cast<char*>(&info), sizeof(info));
+        if (!bmp || info.biBitCount != 32 || info.biHeight >= 0) return -1;
+        const int x = static_cast<int>(u * info.biWidth);
+        const int y = static_cast<int>(v * -info.biHeight);
+        int sum = 0;
+        for (int row = y - 2; row <= y + 2; ++row) {
+            bmp.seekg(file.bfOffBits + 4 * (row * info.biWidth + x - 2));
+            unsigned char pixels[5][4] = {};
+            bmp.read(reinterpret_cast<char*>(pixels), sizeof(pixels));
+            if (!bmp) return -1;
+            for (const auto& pixel : pixels) sum += pixel[0] + pixel[1] + pixel[2];
+        }
+        return sum / 75;
+    };
+    const int yard = brightness("screenshots/encounter-camp.bmp", 0.26f, 0.69f);
+    const int shade = brightness("screenshots/encounter-camp.bmp", 0.51f, 0.69f);
+    check(shade > 0 && yard > shade + 10, "lab casts a shadow on the courtyard");
+    const int standing = brightness("screenshots/guard-death-standing.bmp", 0.3125f, 0.528f);
+    const int settled = brightness("screenshots/guard-death-settled.bmp", 0.3125f, 0.528f);
+    check(standing > 0 && settled > standing + 10, "animated shadow clears the ground as the guard falls");
+
     world = originalWorld;
+    resetEncounter();
+    playerAt(0, 0, 5);
+    aimAt({30, heightmap.heightAt(30, 0), 0});
+    capture("screenshots/forest-shadows.bmp");
     resetEncounter();
     log << "RESULT: " << passed << " passed, " << failed << " failed.\n";
     return failed == 0;

@@ -77,6 +77,7 @@ Game::~Game() {
         if (m.texture) resources.insert(m.texture);
     };
     for (const auto& m : meshes) collect(m);
+    for (const auto& m : skyMeshes) collect(m);
     for (const auto& kind : treeKinds) for (const auto& m : kind) collect(m);
     for (const auto& m : enemyParts) collect(m);
     for (const auto& m : weaponParts) collect(m);
@@ -87,14 +88,7 @@ Game::~Game() {
     for (auto* resource : resources) resource->Release();
 }
 
-void Game::render() {
-    renderer.beginFrame();
-    renderer.clear(0.53f, 0.81f, 0.92f, 1.0f);
-
-    XMMATRIX view = camera.getViewMatrix();
-    XMMATRIX proj = camera.getProjectionMatrix();
-    renderer.updateConstantBuffer(view, proj);
-
+void Game::drawStaticWorld(bool shadowPass) {
     XMMATRIX identity = XMMatrixIdentity();
     for (Mesh& m : meshes) {
         if (m.vertexBuffer) {
@@ -102,18 +96,7 @@ void Game::render() {
         }
     }
 
-    // Grass: only the clumps in view around the camera exist, rebuilt into one
-    // dynamic buffer each frame and drawn as a single world-space batch.
-    updateGrass();
-    if (grassMesh.indexCount > 0) {
-        renderer.drawIndexed(grassMesh.vertexBuffer, grassMesh.indexBuffer, grassMesh.indexCount,
-                             grassMesh.vertexCount, grassMesh.textureSRV, identity);
-    }
-
-    // Instanced trees: each instance redraws its kind's shared base meshes
-    // (branches + leaf cards) with its placement matrix. Trees whose bounding
-    // sphere lies fully behind the camera's view plane are skipped — with a
-    // <180° horizontal FOV they can never be visible.
+    // Off-camera trees can still cast shadows into the view.
     XMVECTOR camPos = camera.getPosition();
     XMVECTOR camFwd = camera.getForward();
     for (size_t i = 0; i < treeInstances.size(); i++) {
@@ -121,7 +104,7 @@ void Game::render() {
         // Sphere at mid-tree height; radius covers the tallest scaled canopy.
         XMVECTOR center = XMVectorSet(f._41, f._42 + 6.0f, f._43, 1.0f);
         float d = XMVectorGetX(XMVector3Dot(camFwd, XMVectorSubtract(center, camPos)));
-        if (d < -10.0f) continue;
+        if (!shadowPass && d < -10.0f) continue;
 
         XMMATRIX model = XMLoadFloat4x4(&f);
         for (Mesh& part : treeKinds[treeKindIndex[i]]) {
@@ -129,10 +112,9 @@ void Game::render() {
                                  part.vertexCount, part.textureSRV, model);
         }
     }
+}
 
-    // Enemies: each instance is skinned into its own vertex buffers for its
-    // own clip/clock, then drawn at its placement matrix.
-    updateEnemySkinning();
+void Game::drawEnemies() {
     for (size_t i = 0; i < enemyVertexBuffers.size(); i++) {
         const Enemy& en = enemies[i];
         float gy = heightmap.heightAt(en.x, en.z) + en.deathGroundOffset;
@@ -148,6 +130,49 @@ void Game::render() {
                                  part.vertexCount, part.textureSRV, model);
         }
     }
+}
+
+void Game::render() {
+    renderer.beginFrame();
+    XMMATRIX proj = camera.getProjectionMatrix();
+    // Match the sky sun at (0,240,600). The low angle compresses the 240 m
+    // terrain along light-space Y. Leave room above it for the tree crowns.
+    const XMVECTOR sun = XMVector3Normalize(XMVectorSet(0, 0.4f, 1, 0));
+    const XMVECTOR center = XMVectorSet(0, 7, 0, 1);
+    const XMMATRIX lightView = XMMatrixLookAtLH(XMVectorAdd(center, XMVectorScale(sun, 160)),
+                                                center, XMVectorSet(0, 1, 0, 0));
+    const XMMATRIX lightProj = XMMatrixOrthographicLH(256, 144, 1, 320);
+    renderer.updateConstantBuffer(camera.getViewMatrix(), proj, lightView * lightProj, sun);
+
+    if (!staticShadowsReady) {
+        renderer.beginShadowPass(Renderer::ShadowLayer::Static);
+        drawStaticWorld(true);
+        renderer.endShadowPass(Renderer::ShadowLayer::Static);
+        staticShadowsReady = true;
+    }
+
+    // Skin once so both passes use the same pose, including during falls.
+    updateEnemySkinning();
+    renderer.beginShadowPass(Renderer::ShadowLayer::Dynamic);
+    drawEnemies();
+    renderer.endShadowPass(Renderer::ShadowLayer::Dynamic);
+
+    renderer.beginColorPass();
+    renderer.clear(0.53f, 0.81f, 0.92f, 1.0f);
+    drawStaticWorld(false);
+    const XMMATRIX identity = XMMatrixIdentity();
+    for (const Mesh& m : skyMeshes)
+        renderer.drawIndexed(m.vertexBuffer, m.indexBuffer, m.indexCount, m.vertexCount, m.textureSRV, identity);
+
+    // Grass: only the clumps in view around the camera exist, rebuilt into one
+    // dynamic buffer each frame and drawn as a single world-space batch.
+    updateGrass();
+    if (grassMesh.indexCount > 0) {
+        renderer.drawIndexed(grassMesh.vertexBuffer, grassMesh.indexBuffer, grassMesh.indexCount,
+                             grassMesh.vertexCount, grassMesh.textureSRV, identity);
+    }
+
+    drawEnemies();
 
     // Weapon renders in view space with a recoil kick and, while reloading, a
     // dip-down-and-back animation.

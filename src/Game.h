@@ -56,6 +56,9 @@ private:
     void createTerrain();
     void createGrass();
     void updateGrass();
+    void drawStaticWorld(bool shadowPass);
+    void drawEnemies();
+    bool staticShadowsReady = false;
     void createTrees();
     void createEnemies();
     void createCamp();
@@ -84,7 +87,7 @@ private:
     Audio audio;
     Heightmap heightmap;
     WorldCollision world;
-    std::vector<Mesh> meshes; // static world geometry (terrain, sky), identity model
+    std::vector<Mesh> meshes, skyMeshes;
 
     // Grass is not stored as a world mesh: only the clumps around the camera
     // exist, rebuilt into a dynamic vertex buffer every frame (see updateGrass).

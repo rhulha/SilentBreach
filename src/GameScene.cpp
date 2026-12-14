@@ -378,12 +378,12 @@ void Game::createSky() {
     std::vector<Vertex> sunV;
     std::vector<uint32_t> sunI;
     buildFace(0, sunV, sunI);
-    meshes.push_back(createMesh(renderer,sunV, sunI, GameTextures::generateSky(512, true)));
+    skyMeshes.push_back(createMesh(renderer,sunV, sunI, GameTextures::generateSky(512, true)));
 
     std::vector<Vertex> skyV;
     std::vector<uint32_t> skyI;
     for (int fi = 1; fi < 5; fi++) buildFace(fi, skyV, skyI);
-    meshes.push_back(createMesh(renderer,skyV, skyI, GameTextures::generateSky(512, false)));
+    skyMeshes.push_back(createMesh(renderer,skyV, skyI, GameTextures::generateSky(512, false)));
 }
 
 void Game::createWeapon() {

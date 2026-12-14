@@ -21,6 +21,8 @@ struct Vertex {
 struct ConstantBuffer {
     XMMATRIX view;
     XMMATRIX projection;
+    XMMATRIX lightViewProjection = XMMatrixIdentity();
+    XMFLOAT4 sunDirection = {};
 };
 
 class Renderer {
@@ -29,7 +31,11 @@ public:
     ~Renderer();
 
     void finishInitialization();
+    enum class ShadowLayer { Static, Dynamic };
     void beginFrame();
+    void beginShadowPass(ShadowLayer layer);
+    void endShadowPass(ShadowLayer layer);
+    void beginColorPass();
     void endFrame();
     void clear(float r, float g, float b, float a);
 
@@ -45,7 +51,8 @@ public:
     void updateDynamicBuffer(ID3D12Resource* buffer, const void* data, size_t size);
 
     D3D12_GPU_DESCRIPTOR_HANDLE createTextureSRV(ID3D12Resource* texture);
-    void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
+    void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
+                              const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection);
     void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
     void updateHudConstantBuffer();
     void captureCurrentFrame(const std::string& filename);
@@ -95,6 +102,13 @@ private:
     void createSwapChain(HWND hwnd);
     void createRenderTargets();
     void createDepthBuffer();
+    void createShadowMaps();
+    static constexpr int shadowWidth = 4096, shadowHeight = 2048;
+    ComPtr<ID3D12Resource> shadowMaps[2];
+    D3D12_CPU_DESCRIPTOR_HANDLE shadowDsv[2] = {};
+    D3D12_GPU_DESCRIPTOR_HANDLE shadowSrvs = {};
+    ComPtr<ID3D12PipelineState> shadowPipeline;
+    ComPtr<ID3DBlob> shadowVS, shadowPS;
     void createCommandList();
     void createRootSignature();
     void createPipelineState();

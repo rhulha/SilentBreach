@@ -29,6 +29,7 @@ Renderer::Renderer(int w, int h, HWND hwnd) : width(w), height(h) {
     LogToFile("Renderer constructor: depth buffer created");
     createCommandList();
     LogToFile("Renderer constructor: command list created");
+    createShadowMaps();
     createRootSignature();
     LogToFile("Renderer constructor: root signature created");
     compileShaders();
@@ -36,7 +37,7 @@ Renderer::Renderer(int w, int h, HWND hwnd) : width(w), height(h) {
     createPipelineState();
     LogToFile("Renderer constructor: pipeline state created");
 
-    commandList->Reset(commandAllocator.Get(), pipelineState.Get());
+    // The newly created command list is already open for uploads.
     LogToFile("Renderer constructor: done");
 }
 
@@ -150,7 +151,7 @@ void Renderer::createDepthBuffer() {
 
     D3D12_DESCRIPTOR_HEAP_DESC dsvHeapDesc = {};
     dsvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_DSV;
-    dsvHeapDesc.NumDescriptors = 1;
+    dsvHeapDesc.NumDescriptors = 3;
     device->CreateDescriptorHeap(&dsvHeapDesc, IID_PPV_ARGS(&dsvHeap));
 
     device->CreateDepthStencilView(depthBuffer.Get(), nullptr, dsvHeap->GetCPUDescriptorHandleForHeapStart());
@@ -265,17 +266,54 @@ void Renderer::createCommandList() {
     LogToFile("createCommandList: done");
 }
 
+void Renderer::createShadowMaps() {
+    D3D12_RESOURCE_DESC desc = depthBuffer->GetDesc();
+    desc.Width = shadowWidth;
+    desc.Height = shadowHeight;
+    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    D3D12_CLEAR_VALUE clear = {};
+    clear.Format = DXGI_FORMAT_D32_FLOAT;
+    clear.DepthStencil.Depth = 1.0f;
+    D3D12_HEAP_PROPERTIES heap = {D3D12_HEAP_TYPE_DEFAULT};
+    D3D12_DEPTH_STENCIL_VIEW_DESC dsv = {};
+    dsv.Format = clear.Format;
+    dsv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
+    D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Format = DXGI_FORMAT_R32_FLOAT;
+    srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    srv.Texture2D.MipLevels = 1;
+
+    shadowSrvs = srvHeap->GetGPUDescriptorHandleForHeapStart();
+    shadowSrvs.ptr += nextSrvIndex * srvDescriptorSize;
+    for (UINT i = 0; i < 2; ++i) {
+        if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, IID_PPV_ARGS(&shadowMaps[i]))))
+            throw std::runtime_error("Cannot allocate directional shadow map");
+        shadowDsv[i] = dsvHeap->GetCPUDescriptorHandleForHeapStart();
+        shadowDsv[i].ptr += (i + 1) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
+        device->CreateDepthStencilView(shadowMaps[i].Get(), &dsv, shadowDsv[i]);
+        auto handle = srvHeap->GetCPUDescriptorHandleForHeapStart();
+        handle.ptr += nextSrvIndex++ * srvDescriptorSize;
+        device->CreateShaderResourceView(shadowMaps[i].Get(), &srv, handle);
+    }
+}
+
 void Renderer::createRootSignature() {
-    D3D12_DESCRIPTOR_RANGE ranges[2] = {};
+    D3D12_DESCRIPTOR_RANGE ranges[3] = {};
     ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
     ranges[0].NumDescriptors = 1;
     ranges[0].BaseShaderRegister = 0;
 
     ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[1].NumDescriptors = 256;
+    ranges[1].NumDescriptors = 1;
     ranges[1].BaseShaderRegister = 0;
 
-    D3D12_ROOT_PARAMETER params[3] = {};
+    ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    ranges[2].NumDescriptors = 2;
+    ranges[2].BaseShaderRegister = 1;
+
+    D3D12_ROOT_PARAMETER params[4] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[0].DescriptorTable.NumDescriptorRanges = 1;
     params[0].DescriptorTable.pDescriptorRanges = &ranges[0];
@@ -293,7 +331,11 @@ void Renderer::createRootSignature() {
     params[2].Constants.Num32BitValues = 16;
     params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
-    D3D12_STATIC_SAMPLER_DESC sampler = {};
+    params[3] = params[1];
+    params[3].DescriptorTable.pDescriptorRanges = &ranges[2];
+
+    D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
+    auto& sampler = samplers[0];
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     sampler.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
@@ -304,28 +346,49 @@ void Renderer::createRootSignature() {
     sampler.ShaderRegister = 0;
     sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
+    auto& comparison = samplers[1];
+    comparison = sampler;
+    comparison.ShaderRegister = 1;
+    comparison.Filter = D3D12_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    comparison.AddressU = comparison.AddressV = comparison.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+    comparison.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
+    comparison.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+
     D3D12_ROOT_SIGNATURE_DESC desc = {};
-    desc.NumParameters = 3;
+    desc.NumParameters = 4;
     desc.pParameters = params;
-    desc.NumStaticSamplers = 1;
-    desc.pStaticSamplers = &sampler;
+    desc.NumStaticSamplers = 2;
+    desc.pStaticSamplers = samplers;
     desc.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
 
     ComPtr<ID3DBlob> sigBlob, errorBlob;
-    D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errorBlob);
-    device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
-                                IID_PPV_ARGS(&rootSignature));
+    if (FAILED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errorBlob)))
+        throw std::runtime_error(errorBlob ? static_cast<const char*>(errorBlob->GetBufferPointer()) : "Invalid root signature");
+    if (FAILED(device->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
+                                IID_PPV_ARGS(&rootSignature))))
+        throw std::runtime_error("Cannot create root signature");
 }
 
 void Renderer::compileShaders() {
     ComPtr<ID3DBlob> errorBlob;
 
-    const char* vsCode = R"(
+    const std::string shared = R"(
 cbuffer MatrixBuffer : register(b0) {
     float4x4 view;
     float4x4 projection;
+    float4x4 lightViewProjection;
+    float4 sunDirection;
 };
 
+struct VS_OUTPUT {
+    float4 position : SV_POSITION;
+    float2 uv : TEXCOORD0;
+    float3 normal : NORMAL;     // world space; zero length = draw unlit
+    float viewDist : TEXCOORD1; // view-space depth, drives the distance fog
+    float4 lightPos : TEXCOORD2;
+};
+)";
+    const std::string vsCode = shared + R"(
 cbuffer ModelBuffer : register(b1) {
     float4x4 model;
 };
@@ -336,17 +399,23 @@ struct VS_INPUT {
     float3 normal : NORMAL;
 };
 
-struct VS_OUTPUT {
+struct DepthOutput {
     float4 position : SV_POSITION;
     float2 uv : TEXCOORD0;
-    float3 normal : NORMAL;     // world space; zero length = draw unlit
-    float viewDist : TEXCOORD1; // view-space depth, drives the distance fog
 };
+
+DepthOutput shadow(VS_INPUT input) {
+    DepthOutput output;
+    output.position = mul(mul(float4(input.position, 1), model), lightViewProjection);
+    output.uv = input.uv;
+    return output;
+}
 
 VS_OUTPUT main(VS_INPUT input) {
     VS_OUTPUT output;
     float4 pos = float4(input.position, 1.0f);
     pos = mul(pos, model);
+    output.lightPos = mul(pos, lightViewProjection);
     pos = mul(pos, view);
     output.viewDist = length(pos.xyz); // radial, so the fog cut is view-angle independent
     pos = mul(pos, projection);
@@ -359,27 +428,50 @@ VS_OUTPUT main(VS_INPUT input) {
 }
 )";
 
-    const char* psCode = R"(
+    const std::string psCode = shared + R"(
 Texture2D mainTex : register(t0);
 SamplerState mainSampler : register(s0);
+Texture2D<float> staticDepth : register(t1);
+Texture2D<float> dynamicDepth : register(t2);
+SamplerComparisonState depthSampler : register(s1);
 
-struct PS_INPUT {
-    float4 position : SV_POSITION;
-    float2 uv : TEXCOORD0;
-    float3 normal : NORMAL;
-    float viewDist : TEXCOORD1;
-};
+float4 sampleCutout(float2 uv) {
+    float4 color = mainTex.Sample(mainSampler, uv);
+    clip(color.a - 0.4f);
+    return color;
+}
 
-// Direction toward the sun baked into the +Z skybox face (at 0, 240, 600).
-static const float3 SUN_DIR = float3(0.0f, 0.371f, 0.928f);
+void shadow(float4 position : SV_POSITION, float2 uv : TEXCOORD0) {
+    sampleCutout(uv);
+}
+
+// Both orthographic maps share a world-locked projection. Compare both layers
+// at each tap before averaging so overlapping shadows don't darken twice.
+float sunlight(float3 lightPos) {
+    float2 uv = lightPos.xy * float2(0.5, -0.5) + 0.5;
+    if (any(uv < 0) || any(uv > 1) || lightPos.z < 0 || lightPos.z > 1) return 1;
+    uint w, h;
+    staticDepth.GetDimensions(w, h);
+    float2 texel = 1.0 / float2(w, h);
+    float depth = lightPos.z - 0.00006;
+    float sum = 0;
+    [unroll] for (int y = 0; y < 2; ++y) {
+        [unroll] for (int x = 0; x < 2; ++x) {
+            float2 tap = uv + (float2(x, y) - 0.5) * texel;
+            sum += min(staticDepth.SampleCmpLevelZero(depthSampler, tap, depth),
+                       dynamicDepth.SampleCmpLevelZero(depthSampler, tap, depth));
+        }
+    }
+    return sum * 0.25;
+}
+
 static const float3 SUN_COLOR = float3(0.95f, 0.88f, 0.75f);
 static const float3 SKY_AMBIENT = float3(0.50f, 0.55f, 0.62f);
 static const float3 GROUND_AMBIENT = float3(0.34f, 0.38f, 0.30f);
 static const float3 FOG_COLOR = float3(0.70f, 0.82f, 0.93f); // pale horizon blue
 
-float4 main(PS_INPUT input) : SV_TARGET {
-    float4 color = mainTex.Sample(mainSampler, input.uv);
-    clip(color.a - 0.4f); // alpha-tested cutouts (tree leaf cards); opaque content is unaffected
+float4 main(VS_OUTPUT input) : SV_TARGET {
+    float4 color = sampleCutout(input.uv);
 
     // Directional sun + hemispheric ambient. Meshes built without normals
     // (sky, weapon, flash, HUD) stay fullbright.
@@ -388,7 +480,7 @@ float4 main(PS_INPUT input) : SV_TARGET {
     if (nlen > 0.001f) {
         float3 n = input.normal / nlen;
         float3 ambient = lerp(GROUND_AMBIENT, SKY_AMBIENT, n.y * 0.5f + 0.5f);
-        lit *= ambient + SUN_COLOR * saturate(dot(n, SUN_DIR));
+        lit *= ambient + SUN_COLOR * saturate(dot(n, sunDirection.xyz)) * sunlight(input.lightPos.xyz);
     }
 
     // Distance fog for world geometry; the sky sits at 600m+ and is exempt
@@ -401,8 +493,14 @@ float4 main(PS_INPUT input) : SV_TARGET {
 }
 )";
 
-    D3DCompile(vsCode, strlen(vsCode), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vsBlob, &errorBlob);
-    D3DCompile(psCode, strlen(psCode), nullptr, nullptr, nullptr, "main", "ps_5_0", 0, 0, &psBlob, &errorBlob);
+    auto compile = [&](const std::string& code, const char* entry, const char* target, ComPtr<ID3DBlob>& blob) {
+        if (FAILED(D3DCompile(code.data(), code.size(), nullptr, nullptr, nullptr, entry, target, 0, 0, &blob, &errorBlob)))
+            throw std::runtime_error(errorBlob ? static_cast<const char*>(errorBlob->GetBufferPointer()) : "Shader compilation failed");
+    };
+    compile(vsCode, "main", "vs_5_0", vsBlob);
+    compile(psCode, "main", "ps_5_0", psBlob);
+    compile(vsCode, "shadow", "vs_5_0", shadowVS);
+    compile(psCode, "shadow", "ps_5_0", shadowPS);
 }
 
 void Renderer::createPipelineState() {
@@ -433,7 +531,17 @@ void Renderer::createPipelineState() {
 
     psoDesc.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
 
-    device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipelineState));
+    if (FAILED(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&pipelineState))))
+        throw std::runtime_error("Cannot create color pipeline");
+
+    psoDesc.VS = {shadowVS->GetBufferPointer(), shadowVS->GetBufferSize()};
+    psoDesc.PS = {shadowPS->GetBufferPointer(), shadowPS->GetBufferSize()};
+    psoDesc.NumRenderTargets = 0;
+    psoDesc.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+    psoDesc.RasterizerState.SlopeScaledDepthBias = 1.8f;
+    psoDesc.RasterizerState.DepthBiasClamp = 0.0015f;
+    if (FAILED(device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&shadowPipeline))))
+        throw std::runtime_error("Cannot create shadow pipeline");
 }
 
 void Renderer::finishInitialization() {
@@ -459,6 +567,38 @@ void Renderer::beginFrame() {
     commandAllocator->Reset();
     commandList->Reset(commandAllocator.Get(), pipelineState.Get());
     commandList->SetGraphicsRootSignature(rootSignature.Get());
+    commandList->SetDescriptorHeaps(1, srvHeap.GetAddressOf());
+}
+
+void Renderer::beginShadowPass(ShadowLayer layer) {
+    const auto i = static_cast<unsigned>(layer);
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = shadowMaps[i].Get();
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    commandList->ResourceBarrier(1, &barrier);
+    commandList->SetPipelineState(shadowPipeline.Get());
+    D3D12_VIEWPORT vp = {0, 0, shadowWidth, shadowHeight, 0, 1};
+    D3D12_RECT rect = {0, 0, shadowWidth, shadowHeight};
+    commandList->RSSetViewports(1, &vp);
+    commandList->RSSetScissorRects(1, &rect);
+    commandList->OMSetRenderTargets(0, nullptr, FALSE, &shadowDsv[i]);
+    commandList->ClearDepthStencilView(shadowDsv[i], D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+}
+
+void Renderer::endShadowPass(ShadowLayer layer) {
+    D3D12_RESOURCE_BARRIER barrier = {};
+    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barrier.Transition.pResource = shadowMaps[static_cast<unsigned>(layer)].Get();
+    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    commandList->ResourceBarrier(1, &barrier);
+}
+
+void Renderer::beginColorPass() {
+    commandList->SetPipelineState(pipelineState.Get());
+    commandList->SetGraphicsRootDescriptorTable(3, shadowSrvs);
 
     D3D12_VIEWPORT vp = {0, 0, (float)width, (float)height, 0, 1};
     commandList->RSSetViewports(1, &vp);
@@ -478,8 +618,6 @@ void Renderer::beginFrame() {
 
     D3D12_CPU_DESCRIPTOR_HANDLE dsvHandle = dsvHeap->GetCPUDescriptorHandleForHeapStart();
     commandList->OMSetRenderTargets(1, &rtvHandle, FALSE, &dsvHandle);
-
-    commandList->SetDescriptorHeaps(1, srvHeap.GetAddressOf());
 }
 
 void Renderer::clear(float r, float g, float b, float a) {
@@ -492,10 +630,12 @@ void Renderer::clear(float r, float g, float b, float a) {
     commandList->ClearDepthStencilView(dsvHandle, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
 }
 
-void Renderer::updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection) {
+void Renderer::updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
+                                    const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection) {
     if (!constantBuffer) return;
 
-    ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection)};
+    ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection), XMMatrixTranspose(lightViewProjection)};
+    XMStoreFloat4(&cb.sunDirection, sunDirection);
     void* ptr;
     constantBuffer->Map(0, nullptr, &ptr);
     memcpy(ptr, &cb, sizeof(cb));
