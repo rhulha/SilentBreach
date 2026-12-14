@@ -29,6 +29,7 @@ void changeState(Enemy& guard, GuardState state) {
 }
 
 void Game::resetEnemies() {
+    enemies.resize(std::min<size_t>(initialGuards, enemyVertexBuffers.size()));
     // Each route guards an approach or a useful part of the compound. Reusing
     // these enemies preserves their existing dynamic skinning allocations.
     const std::vector<std::vector<WorldPoint>> routes = {
@@ -114,7 +115,49 @@ void Game::damagePlayer(int amount) {
     }
 }
 
+void Game::raiseAlarm(WorldPoint report) {
+    if (alarmRaised || mission != MissionState::Playing) return;
+    alarmRaised = true;
+    alarmReport = report;
+    notification = "CAMP ALARM - REINFORCEMENTS INBOUND";
+    notificationTime = 4;
+    for (auto& guard : enemies) {
+        if (guard.health <= 0 || guard.state != GuardState::Patrol) continue;
+        guard.lastKnown = report;
+        changeState(guard,GuardState::Investigate);
+    }
+}
+
+void Game::updateAlarm(float dt) {
+    if (!alarmRaised || mission != MissionState::Playing) return;
+    alarmTime += dt;
+    if (alarmTime < arrivalTime && (sirenTimer -= dt) <= 0) {
+        playAt(SoundCue::Siren,{3.2f,heightmap.heightAt(0,26)+2.4f,26},0.38f,85);
+        sirenTimer = 1.5f;
+    }
+    if (alarmTime > 3 && alarmTime < arrivalTime+8 && (rotorTimer -= dt) <= 0) {
+        playAt(SoundCue::Rotor,aircraftPosition(),0.52f,95);
+        rotorTimer = 0.48f;
+    }
+    if (arrived || alarmTime < arrivalTime) return;
+    arrived = true;
+    for (int j=0; j<reliefGuards && enemies.size()<enemyVertexBuffers.size(); ++j) {
+        auto& guard = enemies.emplace_back();
+        guard.x = j ? 1.25f : -1.25f;
+        guard.z = j ? 19.8f : 16.2f;
+        guard.lastKnown = alarmReport;
+        guard.patrol = {{guard.x,0,18},{guard.x,0,32}};
+        guard.animIndex = enemyIdleAnim;
+        guard.animTime = 0.3f*j;
+        guard.seenBodies = (1u << initialGuards)-1;
+        changeState(guard,GuardState::Investigate);
+    }
+    notification = "REINFORCEMENTS AT THE MAIN GATE";
+    notificationTime = 3;
+}
+
 void Game::updateEnemies(float dt) {
+    updateAlarm(dt);
     updateEnemyDeaths(dt);
     detection = 0.0f;
     const XMVECTOR cameraPosition = camera.getPosition();
@@ -213,6 +256,7 @@ void Game::updateEnemies(float dt) {
                 notification = "BODY FOUND - GUARDS INVESTIGATING";
                 notificationTime = 2.5f;
                 alertNearby(i, location, bit);
+                raiseAlarm(location);
                 break;
             }
         }
@@ -232,7 +276,7 @@ void Game::updateEnemies(float dt) {
                 move = false;
                 if (guard.patrolWait <= 0.0f) guard.patrolWait = 1.6f + static_cast<float>(i) * 0.12f;
                 guard.patrolWait -= dt;
-                guard.yaw += dt * 0.45f;
+                guard.yaw += dt * 0.75f * cosf(guard.patrolWait*2+i);
                 if (guard.patrolWait <= 0.0f) {
                     guard.waypoint = (guard.waypoint + 1) % guard.patrol.size();
                     guard.path.clear();
@@ -249,6 +293,14 @@ void Game::updateEnemies(float dt) {
                 changeState(guard, GuardState::Search);
             break;
         case GuardState::Search:
+            // Split the search around the last report. Keep the report itself
+            // unchanged so regrouping does not accumulate offsets.
+            if (guard.stateTime > 3.4f) {
+                float angle = XM_2PI * float(i) / float(enemies.size());
+                float x = goal.x+3.5f*cosf(angle), z = goal.z+3.5f*sinf(angle);
+                float y = heightmap.heightAt(x,z);
+                if (!world.blocked(x,z,0.45f,y,2.2f)) goal = {x,y,z};
+            }
             // Brief low search after losing contact, then rise into a quiet walk.
             if (crawlClip >= 0 && !visible && guard.stateTime < 3.4f) {
                 movingClip = crawlClip;
@@ -334,6 +386,8 @@ void Game::updateEnemies(float dt) {
             }
         }
         int clip = travelled > 0.0001f ? movingClip : enemyIdleAnim;
+        if (guard.state == GuardState::Search && !move && guard.stateTime < 3.4f &&
+            (guard.animIndex == crawlClip || guard.animIndex == proneRestClip) && proneRestClip >= 0) clip = proneRestClip;
         if (guard.state == GuardState::Combat && !move && aimClip >= 0) {
             clip = fireClip >= 0 && (fired || recovering) ? fireClip : aimClip;
         }

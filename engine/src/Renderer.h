@@ -32,6 +32,7 @@ struct ConstantBuffer {
     XMMATRIX lightViewProjection = XMMatrixIdentity();
     XMFLOAT4 sunDirection = {};
     CeilingLights lights{};
+    XMFLOAT4 weather{}; // xyz player position, w cloud phase
 };
 
 // A descriptor does not hold a COM reference. Keep the resources with the
@@ -90,9 +91,10 @@ public:
     void updateDynamicBuffer(ID3D12Resource* buffer, const void* data, size_t size);
 
     Material createMaterial(MaterialMaps maps);
+    void setCloudMap(ID3D12Resource* texture);
     void updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
                               const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection,
-                              const CeilingLights& lights = {});
+                              const CeilingLights& lights, XMFLOAT4 weather);
     void updateWeaponConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection);
     void updateHudConstantBuffer(float scaleX, float scaleY);
     void captureCurrentFrame(const std::string& filename);
@@ -105,7 +107,7 @@ public:
     void drawInstances(const Mesh& mesh, uint32_t first, uint32_t count, WindMotion wind = {});
     void endInstances();
 
-    void drawIndexedWeapon(const Mesh& mesh);
+    void drawIndexedWeapon(const Mesh& mesh, const XMMATRIX& model = XMMatrixIdentity());
     void drawIndexedHud(const Mesh& mesh);
 
 private:
@@ -133,6 +135,7 @@ private:
     void createShadowMaps();
     static constexpr int shadowWidth = 4096, shadowHeight = 2048;
     ComPtr<ID3D12Resource> shadowMaps[2];
+    UINT cloudSlot = 0;
     D3D12_CPU_DESCRIPTOR_HANDLE shadowDsv[2] = {};
     D3D12_GPU_DESCRIPTOR_HANDLE shadowSrvs = {};
     ComPtr<ID3D12PipelineState> shadowPipeline;

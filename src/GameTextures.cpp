@@ -93,9 +93,48 @@ SurfaceMaps surfaceMaps(Surface kind, Texture& color) {
         h[i] = value;
         const float tint = 1 + (value-0.5f)*(kind == Surface::Stone ? 0.9f : 0.44f);
         uint32_t c = color.data[i];
+        if (kind == Surface::Stone && coarse+0.32f*fine > 0.65f+v*0.32f)
+            c = rgba(73,98,42);
         color.data[i] = rgba(int((c&255)*tint),int(((c>>8)&255)*tint),int(((c>>16)&255)*tint));
     }
     return relief(h,w,height,strength,roughness,metal);
+}
+
+// Shared by the material mask, placement and footsteps. The footpath
+// forks west at insertion, turns north and curves back into the side gate.
+Trail trailAt(float x, float z) {
+    auto fade = [](float edge) { return std::clamp(edge,0.f,1.f); };
+    float center = 1.25f*sinf(z*0.24f);
+    float d = fabsf(x-center);
+    float edge = 0.6f*(valueNoise(x*1.6f,z*1.6f)-0.5f);
+    float length = fade((z+14)*0.3f)*fade(27-z);
+    float road = fade((2.3f+edge-d)*1.8f)*length;
+    float rut = fade((0.26f-fabsf(d-0.91f))*9)*road;
+    auto segment = [=](float ax, float az, float bx, float bz) {
+        float dx = bx-ax, dz = bz-az;
+        float t = fade(((x-ax)*dx+(z-az)*dz)/(dx*dx+dz*dz));
+        return sqrtf((x-ax-t*dx)*(x-ax-t*dx)+(z-az-t*dz)*(z-az-t*dz));
+    };
+    float path = std::min({segment(0,2,-12,6),segment(-12,6,-25,13),
+                           segment(-25,13,-24,24),segment(-24,24,-26,39),
+                           segment(-26,39,-24,46),segment(-24,46,-19,46)});
+    return {road, fade((1.22f+edge-path)*2), rut};
+}
+
+Texture trailMask() {
+    // 72 metres around the approaches, just over 7 cm per texel.
+    constexpr int size = 1024;
+    Texture tex{{},size,size};
+    tex.data.reserve(size*size);
+    for (int j=0; j<size; ++j) for (int i=0; i<size; ++i) {
+        float x = (i+0.5f)*72/size-36, z = (j+0.5f)*72/size-16;
+        auto trail = trailAt(x,z);
+        float puddle = valueNoise(x*0.8f,z*0.48f);
+        float tread = 0.8f + 0.2f*cosf(z*24+fabsf(x-1.25f*sinf(z*0.24f))*10);
+        tex.data.push_back(rgba(int(255*std::max(trail.road,trail.footpath)),
+                            int(255*trail.rut*tread), int(255*puddle)));
+    }
+    return tex;
 }
 
 Texture generateGrass(int size) {

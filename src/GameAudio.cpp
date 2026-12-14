@@ -1,5 +1,6 @@
 #include "Game.h"
 #include "GameInternal.h"
+#include "GameTextures.h"
 #include <algorithm>
 #include <cmath>
 
@@ -18,6 +19,8 @@ void Game::createSounds() {
     for (int id = 0; id < static_cast<int>(SoundCue::Count); ++id) {
         const auto cue = static_cast<SoundCue>(id);
         float duration = 0.22f;
+        if (cue == SoundCue::Siren) duration = 1.25f;
+        if (cue == SoundCue::Rotor) duration = 0.5f;
         if (cue == SoundCue::Shutdown) duration = 0.7f;
         if (cue == SoundCue::Alert) duration = 0.3f;
         if (cue == SoundCue::Frog || cue == SoundCue::Bird) duration = 0.95f;
@@ -30,6 +33,20 @@ void Game::createSounds() {
             mid += (noise - mid) * 0.18f;
             float value = 0;
             switch (cue) {
+            case SoundCue::Siren:
+                phase += XM_2PI*(510+140*sinf(t*5))/rate;
+                value = 0.2f*sinf(phase)*sinf(XM_PI*t/duration);
+                break;
+            case SoundCue::Rotor:
+                value = (0.25f*sinf(358*t)+0.76f*low)*(0.58f+0.42f*cosf(88*t));
+                break;
+            case SoundCue::MudStep:
+                value = (1.45f*low+0.16f*sinf(t*(470-1000*t)))*expf(-t*23)
+                      + 0.36f*mid*expf(-fabsf(t-0.125f)*42);
+                break;
+            case SoundCue::StoneStep:
+                value = (0.43f*mid+0.33f*sinf(t*880))*expf(-t*44);
+                break;
             case SoundCue::GrassStep:
             case SoundCue::GravelStep: {
                 const bool gravel = cue == SoundCue::GravelStep;
@@ -86,7 +103,10 @@ void Game::playAt(SoundCue cue, WorldPoint source, float volume, float range, fl
 void Game::playStep(WorldPoint feet, bool player) {
     // Match the camp's gravel rectangle in createCamp().
     const bool gravel = std::abs(feet.x) <= 20 && feet.z >= 26 && feet.z <= 66;
-    const auto cue = gravel ? SoundCue::GravelStep : SoundCue::GrassStep;
+    auto trail = GameTextures::trailAt(feet.x,feet.z);
+    const bool lab = feet.x>0 && feet.x<16 && feet.z>45 && feet.z<59;
+    const auto cue = lab ? SoundCue::StoneStep : gravel ? SoundCue::GravelStep :
+        std::max(trail.road,trail.footpath)>0.4f ? SoundCue::MudStep : SoundCue::GrassStep;
     const float pitch = 0.90f + soundRandom() * 0.20f;
     constexpr float stepGain = 0.2f; // -14 dB for all footsteps
     if (player) audio.playCue(static_cast<int>(cue), stepGain * (crouched ? 0.14f : 0.45f), 0, pitch);

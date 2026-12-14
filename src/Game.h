@@ -23,7 +23,7 @@ struct Tree {
 
 enum class GuardState { Patrol, Investigate, Combat, Search };
 enum class MissionState { Playing, Won, Dead };
-enum class SoundCue { GrassStep, GravelStep, EnemyShot, Takedown, Shutdown, Alert, Frog, Bird, Count };
+enum class SoundCue { GrassStep, GravelStep, EnemyShot, Takedown, Shutdown, Alert, Frog, Bird, MudStep, StoneStep, Siren, Rotor, Count };
 
 struct Enemy {
     float x, z;    // world position on the terrain
@@ -104,6 +104,21 @@ private:
     void firePistol();
     void updateInteractions(float dt, bool interact, bool takedown);
     void updateMission();
+    void createDetails();
+    void drawAirborne();
+    void drawHands(float reloadPhase);
+    void drawArrival();
+    WorldPoint aircraftPosition() const;
+    void updateAlarm(float dt);
+    void raiseAlarm(WorldPoint report);
+    bool extracting = false, alarmRaised = false, arrived = false;
+    float alarmTime = 0, sirenTimer = 0, rotorTimer = 0;
+    WorldPoint alarmReport{};
+    static constexpr int initialGuards = 6, reliefGuards = 2;
+    static constexpr float arrivalTime = 14;
+    Mesh helicopter, rotor, beacon, marker, airborne, glove, sleeve, reachingHand;
+    float stridePhase = 0, walkAmount = 0, breath = 0, landingDip = 0, consoleReach = 0;
+    bool motionEnabled = true, previousMotion = false;
     void createSky();
     void createWeapon();
     void createHud();

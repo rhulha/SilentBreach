@@ -141,7 +141,7 @@ void Game::drawHudText(float relativeAspect) {
         centered(title, 640, 216, 1.65f);
         centered("OPERATION GREEN VEIL", 640, 259, 0.9f);
         if (mission == MissionState::Won) {
-            centered("LAB SHUT DOWN. ALL GUARDS ELIMINATED.", 640, 313, 0.95f);
+            centered("LAB OFFLINE. EXTRACTION COMPLETE.", 640, 313, 0.95f);
             centered("HEADSHOTS " + std::to_string(headshots) +
                      "    SILENT KILLS " + std::to_string(silentKills), 640, 351, 0.95f);
         } else if (mission == MissionState::Dead) {
@@ -149,8 +149,9 @@ void Game::drawHudText(float relativeAspect) {
             centered("GUARDS ELIMINATED " + std::to_string(kills) + "/" +
                      std::to_string(guardCount), 640, 351, 0.95f);
         } else {
-            centered("ELIMINATE THE GUARDS AND DISABLE THE LAB.", 640, 310, 0.95f);
-            centered("CTRL CROUCH   F TAKEDOWN   HOLD E SHUT DOWN", 640, 347, 0.85f);
+            centered(extracting ? "RETURN TO THE YELLOW EXTRACTION RING." :
+                     "CLEAR THE CAMP, DISABLE THE LAB AND RETURN.", 640, 310, 0.95f);
+            centered(motionEnabled ? "[F6] CAMERA MOTION ON" : "[F6] CAMERA MOTION OFF", 640, 347, 0.85f);
         }
         rect(334, 395, 612, 1, Muted, detailDepth);
         if (paused) centered("[P] RESUME", 640, 416, 1.05f);
@@ -161,8 +162,11 @@ void Game::drawHudText(float relativeAspect) {
         // Mission checklist remains readable over foliage without covering the approach.
         anchor = {-padX, -padY};
         rect(28, 26, 426, 108, Panel);
-        rect(28, 26, 3, 108, Green, detailDepth);
-        text("OPERATION GREEN VEIL", 44, 37, 1.05f);
+        rect(28, 26, 3, 108, alarmRaised && !arrived ? Red : Green, detailDepth);
+        if (extracting) text("RETURN TO EXTRACTION",44,37,1.05f);
+        else if (alarmRaised && !arrived)
+            text("ALARM  INBOUND " + std::to_string(int(ceilf(arrivalTime-alarmTime))) + "S",44,37,1.05f);
+        else text("OPERATION GREEN VEIL", 44, 37, 1.05f);
         rect(47, 77, 7, 7, kills >= guardCount ? Green : Muted, detailDepth);
         text("GUARDS ELIMINATED " + std::to_string(kills) + "/" +
              std::to_string(guardCount), 65, 71, 0.9f);
@@ -171,8 +175,8 @@ void Game::drawHudText(float relativeAspect) {
              65, 101, 0.9f);
 
         XMVECTOR position = camera.getPosition(), forward = camera.getForward();
-        float dx = shutdownPoint.x - XMVectorGetX(position);
-        float dz = shutdownPoint.z - XMVectorGetZ(position);
+        float dx = (extracting ? 0 : shutdownPoint.x) - XMVectorGetX(position);
+        float dz = (extracting ? 0 : shutdownPoint.z) - XMVectorGetZ(position);
         int distance = (int)std::round(sqrtf(dx * dx + dz * dz));
         float heading = atan2f(XMVectorGetX(forward), XMVectorGetZ(forward));
         float degrees = heading * 180.0f / XM_PI;
@@ -187,6 +191,7 @@ void Game::drawHudText(float relativeAspect) {
         else if (bearing < -0.24f) bearingText = "< LAB ";
         else if (bearing > 0.24f) bearingText = "LAB > ";
         else bearingText = "^ LAB ";
+        if (extracting) bearingText.replace(bearingText.find("LAB"),3,"EXIT");
         anchor = {0, -padY};
         rect(489, 26, 302, 68, Panel);
         centered(std::string(cardinal) + "  " + std::to_string(headingDegrees), 640, 36, 0.85f);

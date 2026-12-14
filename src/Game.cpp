@@ -31,6 +31,7 @@ Game::Game(Renderer& r) : renderer(r), heightmap(128, 240.0f, 12.0f) {
         float y = heightmap.heightAt(t.x, t.z);
         world.addBox({{t.x - t.radius, y, t.z - t.radius}, {t.x + t.radius, y + t.height, t.z + t.radius}});
     }
+    createDetails();
     createCamp();
     createEnemies();
     GameLogToFile("Game constructor: enemies created");
@@ -59,6 +60,8 @@ void Game::advanceWind(float dt) {
 
 WindMotion Game::plantWind(size_t batch, size_t part) const {
     // Both tree LODs export rigid wood first, then flexible leaf cards.
+    if (batch % PlantCount == Fern)
+        return {static_cast<float>(windSeconds),0.025f,0.12f,0.05f};
     if (part != 1) return {};
     const float t = static_cast<float>(windSeconds);
     switch (batch % PlantCount) {
@@ -157,7 +160,7 @@ void Game::drawWindShadows() {
 }
 
 void Game::drawEnemies() {
-    for (size_t i = 0; i < enemyVertexBuffers.size(); i++) {
+    for (size_t i = 0; i < enemies.size(); i++) {
         const Enemy& en = enemies[i];
         float gy = heightmap.heightAt(en.x, en.z) + en.groundOffset;
         XMMATRIX model = XMMatrixRotationY(en.yaw) * XMMatrixTranslation(en.x, gy, en.z);
@@ -198,7 +201,16 @@ void Game::render(bool allowVsync) {
         lights.upper = {15.9f, floor+3.51f, 58.95f, floor+3.1f};
         lights.grid = {3,46,5,4};
     }
-    renderer.updateConstantBuffer(camera.getViewMatrix(), proj, lightView * lightProj, sun, lights);
+    XMFLOAT4 weather;
+    XMStoreFloat4(&weather, camera.getPosition());
+    weather.w = static_cast<float>(cloudPhase);
+    // Keep motion translational. The centre ray stays parallel to the
+    // unmodified view, and motion fades away during precision aiming.
+    float motion = motionEnabled ? 1-aimBlend : 0;
+    float sway = motion*walkAmount*0.012f*sinf(stridePhase);
+    float bob = motion*(0.0035f*sinf(breath)+0.014f*walkAmount*sinf(2*stridePhase)-landingDip);
+    auto view = camera.getViewMatrix()*XMMatrixTranslation(-sway,-bob,0);
+    renderer.updateConstantBuffer(view, proj, lightView * lightProj, sun, lights, weather);
 
     if (!staticShadowsReady) {
         renderer.beginShadowPass(Renderer::ShadowLayer::Static);
@@ -211,13 +223,13 @@ void Game::render(bool allowVsync) {
     updateEnemySkinning();
     renderer.beginShadowPass(Renderer::ShadowLayer::Dynamic);
     drawWindShadows();
+    drawArrival();
     drawEnemies();
     renderer.endShadowPass(Renderer::ShadowLayer::Dynamic);
 
     renderer.beginColorPass();
     renderer.clear(0.53f, 0.81f, 0.92f, 1.0f);
     drawStaticWorld(false);
-    skyMesh.material.surface.x = static_cast<float>(cloudPhase);
     renderer.drawSky(skyMesh, camera.getPosition());
 
     // Grass: only the clumps in view around the camera exist, rebuilt into one
@@ -231,6 +243,8 @@ void Game::render(bool allowVsync) {
     }
 
     drawEnemies();
+    drawArrival();
+    drawAirborne();
 
     // Weapon renders in view space with a recoil kick and, while reloading, a
     // dip-down-and-back animation.
@@ -246,9 +260,11 @@ void Game::render(bool allowVsync) {
     XMMATRIX aim = XMMatrixTranslation(-weaponOffset.x * aimBlend,
         -(weaponOffset.y + weaponSightHeight * weaponScale) * aimBlend - dipTakedown,
         0.04f * aimBlend);
-    renderer.updateWeaponConstantBuffer(recoil * reload * aim, proj);
+    auto swing = XMMatrixTranslation(sway,bob,0);
+    renderer.updateWeaponConstantBuffer(recoil * reload * aim * swing, proj);
     for (const Mesh& part : weaponParts) renderer.drawIndexedWeapon(part);
     if (flashTime > 0.0f) renderer.drawIndexedWeapon(flashMesh);
+    drawHands(reloadPhase);
 
     // HUD overlay (screen-space), drawn last so it sits on top of everything.
     // Uniform HUD scale fits the reference canvas, even on ultrawide displays.

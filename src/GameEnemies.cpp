@@ -75,9 +75,8 @@ void Game::createEnemies() {
         enemyParts.push_back(std::move(part));
     }
 
-    const int enemyCount = 6;
-    for (int e = 0; e < enemyCount; e++) {
-        enemies.push_back(Enemy{});
+    enemies.reserve(initialGuards+reliefGuards);
+    for (int e = 0; e < initialGuards+reliefGuards; e++) {
 
         std::vector<ComPtr<ID3D12Resource>> vbs;
         for (const SkinnedMesh& sm : enemyModel.meshes)
@@ -122,7 +121,8 @@ void Game::advanceGuardMotion(Enemy& guard, int clip, float dt, float distance) 
         guard.transitionPose = std::move(source);
         guard.startLowWeight = guard.lowWeight;
         guard.blendTime = 0;
-        guard.braceTransition = crawlClip >= 0 && (clip == crawlClip || guard.animIndex == crawlClip);
+        auto prone = [&](int id) { return id >= 0 && (id == crawlClip || id == proneRestClip); };
+        guard.braceTransition = prone(clip) != prone(guard.animIndex);
         guard.blendDuration = guard.braceTransition ? 0.82f :
                               clip == fireClip ? 0.055f : clip == aimClip ? 0.32f : 0.22f;
         guard.animIndex = clip;
@@ -138,7 +138,7 @@ void Game::advanceGuardMotion(Enemy& guard, int clip, float dt, float distance) 
         guard.animTime += distance * enemyModel.animations[clip].duration / stride;
     else guard.animTime += dt;
 
-    const bool low = clip >= 0 && (clip == sneakClip || clip == crawlClip || clip == aimClip || clip == fireClip);
+    const bool low = clip >= 0 && (clip == sneakClip || clip == crawlClip || clip == proneRestClip || clip == aimClip || clip == fireClip);
     float t = smoothTransition(guard.blendTime, guard.blendDuration);
     guard.lowWeight = guard.startLowWeight*(1-t) + (low ? t : 0);
     if (!guard.lowWeight) {

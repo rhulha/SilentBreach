@@ -9,12 +9,12 @@
 #include <stdexcept>
 #include <chrono>
 
-// Fixed poses, no gameplay updates. Warm up the cached shadow pass and
+// Three render-only views plus an active response. Warm up the cached shadow pass and
 // measure whole frames including the GPU fence with VSync disabled.
 bool Game::benchmarkVegetation() {
     std::ofstream out("DirectXFPS_vegetation.csv");
     out << "view,plants,draws,triangles,median_ms,p95_ms\n";
-    auto sample = [&](const char* name, float x, float z, float yaw) {
+    auto sample = [&](const char* name, float x, float z, float yaw, bool response=false) {
         camera.reset(XMVectorSet(x, heightmap.heightAt(x,z) + eyeHeight, z, 1));
         camera.rotate(0, yaw / 0.002f);
         for (int i = 0; i < 10; ++i) render(false);
@@ -22,6 +22,7 @@ bool Game::benchmarkVegetation() {
         for (double& ms : times) {
             const auto start = std::chrono::steady_clock::now();
             advanceWind(1.0f / 60);
+            if (response) updateEnemies(1.0f / 60);
             render(false);
             ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         }
@@ -32,6 +33,11 @@ bool Game::benchmarkVegetation() {
     sample("approach", 0, 0, 0);
     sample("forest", 0, 0, -XM_PIDIV2);
     sample("camp", 0, 32, 0);
+    audio.setPaused(true);
+    raiseAlarm({0,heightmap.heightAt(0,32),32});
+    updateAlarm(arrivalTime-0.5f);
+    sample("response",0,10,0,true);
+    if (!arrived || enemies.size()!=initialGuards+reliefGuards) return false;
     return out.good() && plantStats.draws > 0;
 }
 
@@ -265,6 +271,20 @@ bool Game::runEncounterChecks(Window& window) {
         for (size_t i = 0; i < guard.patrol.size(); ++i)
             routesReachable &= !world.findPath(guard.patrol[i], guard.patrol[(i + 1) % guard.patrol.size()]).empty();
     check(routesReachable, "every camp patrol route has a navigable return loop");
+    bool openTrails = true;
+    for (int i=0;i<=100;++i) {
+        float z=i*0.25f, x=1.25f*sinf(z*0.24f);
+        openTrails &= GameTextures::trailAt(x,z).road>0.9f &&
+                      !world.blocked(x,z,0.32f,heightmap.heightAt(x,z),1.82f);
+    }
+    const WorldPoint fork[] = {{0,0,2},{-12,0,6},{-25,0,13},{-24,0,24},{-26,0,39},{-24,0,46},{-19,0,46}};
+    for (size_t j=1;j<std::size(fork);++j) for (int i=0;i<40;++i) {
+        float x=std::lerp(fork[j-1].x,fork[j].x,i/40.f);
+        float z=std::lerp(fork[j-1].z,fork[j].z,i/40.f);
+        openTrails &= GameTextures::trailAt(x,z).footpath>0.9f &&
+                      !world.blocked(x,z,0.32f,heightmap.heightAt(x,z),1.82f);
+    }
+    check(openTrails,"road and footpath centre lines remain clear of solid scenery");
     tick(2.0f);
     check(health == 100 && detection == 0.0f &&
           std::all_of(enemies.begin(), enemies.end(), [](const Enemy& e) { return e.state == GuardState::Patrol; }),
@@ -371,7 +391,12 @@ bool Game::runEncounterChecks(Window& window) {
     tick(0.1f);
     check((enemies[0].seenBodies & 2u) != 0 && enemies[0].state == GuardState::Investigate,
           "a visible corpse starts a guard investigation");
+    check(alarmRaised && !arrived, "body discovery triggers the camp alarm");
     tick(31.0f);
+    check(arrived && enemies.size()==initialGuards+reliefGuards, "one helicopter delivers two guards");
+    raiseAlarm({});
+    tick(0.1f);
+    check(enemies.size()==initialGuards+reliefGuards, "repeated alarm cannot duplicate reinforcements");
     check(enemies[0].state == GuardState::Patrol, "the same corpse cannot restart searches forever");
 
     isolate();
@@ -448,7 +473,10 @@ bool Game::runEncounterChecks(Window& window) {
     check(mission == MissionState::Playing, "eliminating all guards alone does not win with production running");
     productionDisabled = true;
     updateMission();
-    check(mission == MissionState::Won, "eliminating the guards and disabling production completes the mission");
+    check(extracting && mission == MissionState::Playing, "both objectives unlock the extraction zone");
+    playerAt(0,0);
+    updateMission();
+    check(mission == MissionState::Won, "returning to insertion completes the mission");
 
     resetEncounter();
     shutdownProgress = 1.5f;
@@ -477,8 +505,9 @@ bool Game::runEncounterChecks(Window& window) {
         check(file && file.tellg()>1024,name);
     };
     capture("screenshots/encounter-approach.bmp");
-    check(shadowStats.visible == plants.size() && shadowStats.draws == 4 && !shadowStats.distant,
-          "cached shadows include off-camera trunks and understory but exclude moving leaves");
+    check(shadowStats.visible == plants.size() && shadowStats.draws == 3 && !shadowStats.distant &&
+          plantWind(Fern,0).bend > 0,
+          "cached shadows include trunks and heliconias while responsive ferns cast dynamic shadows");
     // A one-pixel-wide source exercises the last stages of rectangular chains.
     const uint32_t strip[] = {0xff000000, 0xff000000, 0xff0000ff};
     const auto tail = TextureGen::buildMipmaps(strip, 1, 3, false);
@@ -553,6 +582,33 @@ bool Game::runEncounterChecks(Window& window) {
     capture("screenshots/compound-gate.bmp");
     aimAt({12, yardLevel+17, 47});
     capture("screenshots/clouds.bmp");
+    playerAt(0,0);
+    aimAt({0,heightmap.heightAt(0,10),10});
+    capture("screenshots/road.bmp");
+    playerAt(-3,9,3);
+    raiseAlarm({0,0,35});
+    updateAlarm(arrivalTime-3);
+    aimAt({0,heightmap.heightAt(0,18)+4.2f,18});
+    capture("screenshots/arrival.bmp");
+    productionDisabled=true;
+    for (size_t i=0; i<enemies.size(); ++i) killEnemy(i);
+    updateMission();
+    check(!extracting && mission==MissionState::Playing,"a pending arrival holds extraction");
+    updateAlarm(3.1f);
+    check(enemies.size()==initialGuards+reliefGuards &&
+          !world.blocked(enemies.back().x,enemies.back().z,0.45f,heightmap.heightAt(0,18),2.2f),
+          "relief guards spawn outside the compound in open terrain");
+    for (size_t i=initialGuards; i<enemies.size(); ++i) killEnemy(i);
+    updateMission();
+    check(extracting,"clearing the response unlocks extraction");
+    playerAt(0,7);
+    aimAt({0,heightmap.heightAt(0,0),0});
+    capture("screenshots/extraction.bmp");
+    notificationTime=0;
+    resetEncounter();
+    check(!alarmRaised && !arrived && enemies.size()==initialGuards && !extracting,
+          "restart clears response and extraction");
+    notificationTime=0;
     playerAt(-24,46);
     aimAt({-14,yardLevel+1.6f,46});
     capture("screenshots/compound-west.bmp");
@@ -572,6 +628,7 @@ bool Game::runEncounterChecks(Window& window) {
     aimAt({-6,yardLevel+1.4f,64.4f});
     capture("screenshots/compound-freight.bmp");
     playerAt(0,32);
+    notificationTime=0;
     capture("screenshots/encounter-camp.bmp");
     recoilTime=recoilDuration*0.4f; flashTime=flashDuration;
     capture("screenshots/weapon-fire.bmp");
@@ -581,6 +638,7 @@ bool Game::runEncounterChecks(Window& window) {
     playerAt(8,50);
     updateInteractions(1.0f,true,false);
     capture("screenshots/encounter-console.bmp");
+    shutdownProgress=consoleReach=0;
     aiming=true; aimBlend=1; camera.setFov(XM_PIDIV2-0.40f);
     capture("screenshots/encounter-aim.bmp");
     mission=MissionState::Won; kills=6; productionDisabled=true;
@@ -715,7 +773,7 @@ bool Game::runEncounterChecks(Window& window) {
     };
     check(motion(0.42f, 0.27f) > 5, "palm fronds move in a gust");
     check(motion(0.20f, 0.30f) > 5, "canopy leaves move in a gust");
-    check(motion(0.33f, 0.85f) > 5, "grass bends in a gust");
+    check(motion(0.40f, 0.84f) > 5, "grass bends in a gust");
     check(motion(0.69f, 0.32f) > 0, "clouds drift above the trail");
     // A level north-facing camera with a 90 degree vertical FOV puts
     // the sun (slope 0.4) at 30 percent of the screen height.

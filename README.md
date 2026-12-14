@@ -1,22 +1,26 @@
 # Silent Breach
 
-A single-player forest stealth FPS in C++20 and DirectX 12 for Windows. The first encounter is **Operation Green Veil**: eliminate six guards and shut down a hidden production lab.
+A single-player forest stealth FPS in C++20 and DirectX 12 for Windows. The first encounter is **Operation Green Veil**: shut down a hidden production lab, clear the compound and return to the insertion point.
 
 ## Play the encounter
 
 Follow the compass toward the lab. Approach through the front gate or the western opening, use crates and walls for cover, and watch guard patrols. Hold Ctrl to move quietly; approach a guard from behind and press F when the takedown prompt appears. Hold the right mouse button to aim the suppressed pistol. A headshot kills in one hit; body hits take three.
 
-Inside the lab, approach the marked POWER console and hold E for three seconds. Releasing E, leaving the console, or taking damage interrupts the shutdown. Both production shutdown and eliminating every guard are required to win; they can be completed in either order. Press Enter after success or death to retry.
+Inside the lab, approach the marked POWER console and hold E for three seconds. Releasing E, leaving the console, or taking damage interrupts the shutdown. Complete the shutdown and clear all guards in either order. If a body is discovered, a siren sounds and the HUD shows a 14-second countdown. A helicopter delivers two more guards near the main gate once per mission. Once the area is clear, follow the EXIT bearing back to the yellow ring at insertion. Press Enter after success or death to retry.
 
 ## Current mission
 
 - **World.** A 240 x 240 m rainforest surrounds one compound with two entrances, cover, an enclosed lab and a power console. Tree trunks and solid structures block movement and sight. Leaves and grass provide visual cover only.
 - **Guards.** Six guards patrol independently, investigate sounds and bodies, warn nearby guards and search the player's last known position. Guards walk their routes, sneak toward sounds, run in pursuit and kneel to fire. After losing sight of the player, a moving guard briefly crawls before resuming a quiet search.
-- **Stealth and objectives.** Crouching reduces noise and visibility. The HUD shows the lab bearing, objectives, ammunition, guard awareness and interaction prompts. You can pause, retry or finish the mission without reloading assets.
+- **Stealth and objectives.** Crouching reduces noise and visibility. The HUD shows the lab or extraction bearing, objectives, ammunition, guard awareness and interaction prompts. You can pause, retry or finish the mission without reloading assets.
 - **Rendering.** Directional shadow maps cover the terrain, camp, vegetation and guards. Instanced plants use frustum culling and distance-based detail. Wind moves the grass, palm fronds and canopy leaves.
-- **Audio.** A looping [field recording from Chocó, Colombia](sounds/CREDITS.md) fades down inside the lab. Bird and frog calls, guard footsteps, alerts and gunfire use stereo panning and distance attenuation. Footsteps change between grass and gravel and become quieter when crouched.
+- **Audio.** A looping [field recording from Chocó, Colombia](sounds/CREDITS.md) fades down inside the lab. Bird and frog calls, guard footsteps, alerts and gunfire use stereo panning and distance attenuation. Footsteps vary across grass, mud, gravel and lab flooring and become quieter when crouched.
 
-Body discovery triggers a local response. Camp-wide alarms, reinforcements, additional missions and saved progress are planned. See [GOAL.md](GOAL.md) for the design goals and [TODOS.txt](TODOS.txt) for the development order.
+The road has muddy wheel tracks and a footpath forks toward the western gate. Nearby grass and ferns bend as you pass. Vines, roots, fallen branches, leaf litter, butterflies and drifting seeds are decorative. Morning light uses moving cloud shadows, height fog, approximate light shafts and highlight compression on the SDR display.
+
+First-person gloves and sleeves move during interactions. F6 toggles head bob, breathing motion and landing feedback for this session.
+
+Additional missions and saved progress are planned. See [GOAL.md](GOAL.md) for the design goals and [TODOS.txt](TODOS.txt) for the development order.
 
 ## Display
 
@@ -40,6 +44,7 @@ The camera, HUD and screenshots follow the actual render size. VSync starts enab
 | P | Pause / resume |
 | Enter | Restart from pause, death or completion |
 | F3 | Show or hide FPS, resolution, VSync and vegetation statistics |
+| F6 | Toggle camera motion |
 | F8 | Toggle VSync for this session |
 | F11 or Alt+Enter | Toggle borderless fullscreen |
 | F12 | Save a screenshot |
@@ -117,7 +122,7 @@ The four full-detail plant models and their reduced meshes live in `models/rainf
 
 Each species has a full model and a smaller `_lod.glb` mesh that shares the original textures. A plant switches detail based on its bounding sphere, camera distance and field of view. The switch back uses a closer threshold to prevent flicker. Grass uses one instanced draw with a separate distance fade.
 
-Gusts travel across the terrain and bend grass, palm fronds and canopy leaves in the vertex shader. Attachment points stay fixed. Motion pauses with the game or on focus loss. The cached sun pass covers terrain, buildings, trunks and understory. Guards and moving crowns cast full-detail shadows in the dynamic pass. Grass receives shadows but does not cast them.
+Gusts travel across the terrain and bend grass, palm fronds and canopy leaves in the vertex shader. Attachment points stay fixed. Motion pauses with the game or on focus loss. The cached sun pass covers terrain, buildings, trunks and heliconias. Guards, moving crowns, ferns and the helicopter cast shadows in the dynamic pass. Grass receives shadows but does not cast them.
 
 The renderer generates mipmaps during loading and uses 8x anisotropic filtering. Foliage mipmaps weight leaf colors by opacity and adjust alpha coverage to keep thin leaves and grass visible. HUD textures and text atlases keep a single level. The self-test saves `canopy.bmp` and `canopy-pan.bmp` for inspecting foliage during a small camera turn.
 
@@ -132,9 +137,9 @@ Start-Process -FilePath .\bin\Release\DirectXFPS.exe -ArgumentList '--benchmark-
 Import-Csv .\bin\Release\DirectXFPS_vegetation.csv
 ```
 
-The hidden benchmark renders three stationary views at desktop resolution with VSync disabled. Add `--windowed` to the argument string for repeatable 1280 × 720 runs. Check `DirectXFPS_debug.log` for the actual resolution before comparing results.
+The hidden benchmark renders three stationary views and a helicopter arrival at desktop resolution with VSync disabled. Add `--windowed` to the argument string for repeatable 1280 × 720 runs. Check `DirectXFPS_debug.log` for the actual resolution before comparing results.
 
-The benchmark warms up each view for 10 frames and records 120 more. The CSV reports plant counts and the median and 95th-percentile render times in milliseconds, including the GPU fence. The benchmark advances wind by a fixed 1/60 second per measured frame and excludes gameplay updates and screen capture.
+The benchmark warms up each view for 10 frames and records 120 more. The CSV reports plant counts and the median and 95th-percentile render times in milliseconds, including the GPU fence. The benchmark advances wind by a fixed 1/60 second per measured frame and excludes screen capture. The first three views exclude gameplay updates. The response view includes guard simulation and the arrival of two reinforcements.
 
 ## Verification
 

@@ -108,6 +108,7 @@ copy /Y "$(ProjectDir)models\*.glb" "$(OutDir)models\"</Command>
     <ClCompile Include="src\GameWorld.cpp" />
     <ClCompile Include="src\GameChecks.cpp" />
     <ClCompile Include="src\GameScene.cpp" />
+    <ClCompile Include="src\GameDetails.cpp" />
     <ClCompile Include="src\GameEnemies.cpp" />
     <ClCompile Include="src\GameHud.cpp" />
     <ClCompile Include="src\GameTextures.cpp" />

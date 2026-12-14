@@ -11,6 +11,10 @@ static WorldPoint point(FXMVECTOR v) {
 void Game::resetEncounter() {
     audio.resetEffects();
     callTimer = 2.5f;
+    alarmRaised = arrived = extracting = false;
+    alarmTime = sirenTimer = rotorTimer = 0;
+    alarmReport = {};
+    stridePhase = walkAmount = breath = landingDip = consoleReach = 0;
     mission = MissionState::Playing;
     paused = crouched = aiming = productionDisabled = canShutdown = false;
     health = 100; magAmmo = magSize; reserveAmmo = 48;
@@ -40,6 +44,9 @@ void Game::update(float dt, const Input& input) {
     const bool performance = input.isKeyPressed(VK_F3);
     if (performance && !previousPerformance) showPerformance = !showPerformance;
     previousPerformance = performance;
+    bool motion = input.isKeyPressed(VK_F6);
+    if (motion && !previousMotion) motionEnabled = !motionEnabled;
+    previousMotion = motion;
     const bool syncKey = input.isKeyPressed(VK_F8);
     if (syncKey && !previousVsync) vsync = !vsync;
     previousVsync = syncKey;
@@ -116,6 +123,7 @@ void Game::update(float dt, const Input& input) {
             float landing=world.trace(top,bottom);
             if (landing < 1.0f || nextFeet <= ground) {
                 nextFeet=landing < 1.0f ? top.y+(bottom.y-top.y)*landing : ground;
+                landingDip = std::min(0.06f,-verticalVelocity*0.006f);
                 verticalVelocity=0; onGround=true;
             }
         } else {
@@ -131,6 +139,10 @@ void Game::update(float dt, const Input& input) {
     camera.setPosition(XMVectorSet(px,feet+currentEyeHeight,pz,1));
     updateSoundscape(dt);
     float distance = sqrtf((px-before.x)*(px-before.x)+(pz-before.z)*(pz-before.z));
+    breath = fmodf(breath+dt*1.65f,XM_2PI);
+    stridePhase = fmodf(stridePhase+distance*(crouched ? 3.1f:1.75f),XM_2PI);
+    walkAmount += ((onGround && distance > 0.005f ? 1.f:0.f)-walkAmount)*std::min(1.f,dt*10);
+    landingDip *= expf(-dt*9);
     footstepTime -= dt;
     if (onGround && distance > 0.005f && footstepTime <= 0) {
         emitNoise({px,feet,pz},crouched ? 1.4f : 9.0f);
@@ -242,6 +254,8 @@ void Game::updateInteractions(float dt, bool interact, bool takedown) {
             emitNoise(shutdownPoint,18.0f);
         }
     } else if (!productionDisabled) shutdownProgress=0;
+    float targetReach = !productionDisabled && shutdownProgress > 0 ? 1.f : 0.f;
+    consoleReach += std::clamp(targetReach-consoleReach,-dt*4,dt*4);
 }
 
 void Game::updateMission() {
@@ -249,7 +263,15 @@ void Game::updateMission() {
     if (health <= 0) { mission=MissionState::Dead; return; }
     if (productionDisabled && !enemies.empty() &&
         std::all_of(enemies.begin(),enemies.end(),[](const Enemy& e){return e.health<=0;})) {
-        mission=MissionState::Won; notification="LAB SHUT DOWN"; notificationTime=0;
+        if (alarmRaised && !arrived) return;
+        if (!extracting) {
+            extracting = true;
+            notification="RETURN TO INSERTION FOR EXTRACTION";
+            notificationTime=6;
+        }
+        auto p = point(camera.getPosition());
+        if (!onGround || p.x*p.x+p.z*p.z > 9) return;
+        mission=MissionState::Won; notification="EXTRACTED"; notificationTime=0;
         GameLogToFile("MISSION COMPLETE");
     }
 }

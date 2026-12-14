@@ -194,7 +194,7 @@ void Renderer::createCommandList() {
 
     D3D12_DESCRIPTOR_HEAP_DESC srvHeapDesc = {};
     srvHeapDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    srvHeapDesc.NumDescriptors = ViewCount + 2 + 256*4; // view CBVs, two shadow maps, 256 materials
+    srvHeapDesc.NumDescriptors = ViewCount + 3 + 256*4; // view CBVs, shadows, clouds, 256 materials
     srvHeapDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     hr = device->CreateDescriptorHeap(&srvHeapDesc, IID_PPV_ARGS(&srvHeap));
     if (FAILED(hr)) {
@@ -251,6 +251,13 @@ void Renderer::createShadowMaps() {
         handle.ptr += nextSrvIndex++ * srvDescriptorSize;
         device->CreateShaderResourceView(shadowMaps[i].Get(), &srv, handle);
     }
+    cloudSlot = nextSrvIndex++;
+}
+
+void Renderer::setCloudMap(ID3D12Resource* texture) {
+    auto handle = srvHeap->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += cloudSlot * srvDescriptorSize;
+    device->CreateShaderResourceView(texture, nullptr, handle);
 }
 
 void Renderer::createRootSignature() {
@@ -264,7 +271,7 @@ void Renderer::createRootSignature() {
     ranges[1].BaseShaderRegister = 0;
 
     ranges[2].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    ranges[2].NumDescriptors = 2;
+    ranges[2].NumDescriptors = 3;
     ranges[2].BaseShaderRegister = 4;
 
     D3D12_ROOT_PARAMETER params[5] = {};
@@ -339,6 +346,7 @@ cbuffer MatrixBuffer : register(b0) {
     float4x4 lightViewProjection;
     float4 sunDirection;
     float4 roomMin, roomMax, fixtureGrid;
+    float4 weather;
 };
 
 struct VS_OUTPUT {
@@ -412,6 +420,14 @@ float4 worldPosition(VS_INPUT input, float4x4 world, out float3 tilt) {
         pos.xyz += float3(offset.x, vertical, offset.y) * (scale*bend*tip*tip);
         tilt.xz = -offset * (tip*bend*0.6);
     }
+    // Nearby undergrowth yields at the tips, while its roots stay planted.
+    if (bend > 0 && lift < 0.4) {
+        float2 delta = world[3].xz - weather.xz;
+        float proximity = saturate(1 - length(delta)/1.15);
+        float tip = saturate(1-input.uv.y);
+        pos.xz += delta * (1.3*proximity*tip*tip);
+        pos.y -= proximity*tip*0.18;
+    }
 #endif
     return pos;
 }
@@ -460,6 +476,7 @@ Texture2D mrTex : register(t2);
 Texture2D occlusionTex : register(t3);
 Texture2D<float> staticDepth : register(t4);
 Texture2D<float> dynamicDepth : register(t5);
+Texture2D cloudMap : register(t6);
 cbuffer MaterialBuffer : register(b2) {
     float4 baseColor;
     float4 surface;
@@ -496,8 +513,8 @@ float sunlight(float3 lightPos) {
     return sum * 0.25;
 }
 
-static const float3 SUN_COLOR = float3(0.95f, 0.88f, 0.75f);
-static const float3 SKY_AMBIENT = float3(0.50f, 0.55f, 0.62f);
+static const float3 SUN_COLOR = float3(1.28f, 0.96f, 0.64f);
+static const float3 SKY_AMBIENT = float3(0.49f, 0.56f, 0.68f);
 static const float3 GROUND_AMBIENT = float3(0.34f, 0.38f, 0.30f);
 static const float3 FOG_COLOR = float3(0.70f, 0.82f, 0.93f); // pale horizon blue
 
@@ -541,12 +558,34 @@ float3 ceilingLight(float3 p, float3 n) {
     return roomMin.w * flux * float3(0.94,1.0,0.96);
 }
 
+float2 cloudUV(float3 ray) {
+    return 0.135 * ray.xz / sqrt(ray.y*ray.y + 0.025) - weather.w * float2(4,3);
+}
+
 // GGX distribution, Smith visibility and Schlick Fresnel for the directional sun.
 float3 shadeSurface(VS_OUTPUT input, float3 n, float3 color) {
+    float slope = 1 - n.y;
     if (surface.x != 0) n = mappedNormal(input, n);
     float2 rm = saturate(mrTex.Sample(mainSampler, input.uv).gb * surface.yz);
     float ao = 1;
     if (surface.w > 0) ao = lerp(1, occlusionTex.Sample(mainSampler, input.uv).r, surface.w);
+    [branch] if (surface.w < 0) {
+        float2 p = input.worldPos.xz;
+        float2 uv = (p + float2(36,16))/72;
+        float3 mask = occlusionTex.Sample(mainSampler, uv).rgb;
+        if (any(uv < 0) || any(uv > 1)) mask = 0;
+        float variation = cloudMap.Sample(mainSampler,p*0.017).r;
+        float grain = saturate(color.g * 1.65 + variation - 0.87);
+        float rock = smoothstep(0.012,0.065,slope + 0.004*input.worldPos.y + 0.02*(variation-0.5));
+        float bare = smoothstep(0.48,0.68,variation - input.worldPos.y*0.018);
+        float3 soil = lerp(float3(0.30,0.19,0.115),float3(0.76,0.56,0.35),grain);
+        color = lerp(color*float3(1.13,0.88,0.89),soil,bare);
+        color = lerp(color,float3(0.36,0.34,0.30)*(0.65+grain),rock);
+        float wet = mask.r*smoothstep(0.58,0.82,mask.b+0.21*mask.g+0.1*grain);
+        color = lerp(color,soil*(1.08-0.39*mask.g-0.27*wet),mask.r);
+        rm.x = lerp(rm.x,0.38,wet);
+        n = normalize(lerp(n,float3(0,1,0),wet*0.55));
+    }
     float3 ambient = lerp(GROUND_AMBIENT, SKY_AMBIENT, n.y * 0.5 + 0.5);
     float3 light = sunDirection.xyz;
     float3 v = normalize(input.toEye);
@@ -565,8 +604,15 @@ float3 shadeSurface(VS_OUTPUT input, float3 n, float3 color) {
     float3 specular = distribution * visibility * fresnel;
     float3 diffuse = albedo * (1 - rm.y) * (1 - fresnel);
     float sun = nl * (sunDirection.w > 0 ? 1 : sunlight(input.lightPos.xyz));
+    if (sunDirection.w == 0) {
+        float2 uv = cloudUV(light) + (input.worldPos.xz - input.worldPos.y*light.xz/light.y)*0.003;
+        sun *= 1 - 0.36*smoothstep(0.49,0.67,cloudMap.SampleLevel(mainSampler,uv,3).r);
+    }
     float3 indirect = albedo * (ambient * ambient + ceilingLight(input.worldPos,n)) * ao;
-    return sqrt(indirect + SUN_COLOR * sun * (diffuse + specular));
+    float3 hdr = indirect + SUN_COLOR * sun * (diffuse + specular);
+    // Soft shoulder above middle grey, before encoding to the SDR swapchain.
+    float3 excess = max(hdr - 0.42, 0);
+    return sqrt(min(hdr,0.42) + excess/(1+excess/0.58));
 }
 
 // The cloud plane curves down towards the horizon to limit distant repetition.
@@ -579,9 +625,7 @@ float4 sky(VS_OUTPUT input) : SV_TARGET {
     blue = lerp(blue, float3(1,0.94,0.78), glow);
     float disk = 1 - smoothstep(0.018,0.026,d);
 
-    // The sky material supplies a wrapping drift phase in surface.x.
-    float2 uv = 0.135 * ray.xz / sqrt(elevation*elevation + 0.025)
-                - surface.x * float2(4,3);
+    float2 uv = cloudUV(ray);
     float density = mainTex.Sample(mainSampler, uv).r;
     float detail = mainTex.Sample(mainSampler, uv.yx * 3 + 0.37).r;
     density += (detail - 0.5) * 0.32;
@@ -604,8 +648,26 @@ float4 main(VS_OUTPUT input) : SV_TARGET {
     else if (insideRoom(input.worldPos))
         lit *= lerp(0.22, 1, saturate(roomMin.w));
 
-    float fog = saturate((input.viewDist - 70.0f) / 250.0f) * 0.75f;
-    lit = lerp(lit, FOG_COLOR, fog);
+    [branch] if (sunDirection.w == 0 && nlen > 0.001 && !insideRoom(input.worldPos)) {
+        float dist = input.viewDist;
+        float height = lerp(weather.y, input.worldPos.y, 0.65);
+        float mist = saturate(0.72-height*0.13);
+        float fog = 1-exp2(-max(0,dist-3)*(0.003+0.006*mist));
+        lit = lerp(lit, FOG_COLOR, fog);
+        // Integrate light scattering along the sightline through the canopy.
+        [branch] if (dist > 4 && mist > 0) {
+            float3 eyeLight = mul(float4(weather.xyz,1), lightViewProjection).xyz;
+            float scatter = 0;
+            [unroll] for (int i=0; i<6; ++i) {
+                float3 p = lerp(eyeLight,input.lightPos.xyz,(i+0.5)/6);
+                float2 uv = p.xy*float2(0.5,-0.5)+0.5;
+                scatter += min(staticDepth.SampleCmpLevelZero(depthSampler,uv,p.z),
+                               dynamicDepth.SampleCmpLevelZero(depthSampler,uv,p.z));
+            }
+            float forward = saturate(dot(normalize(-input.toEye),sunDirection.xyz));
+            lit += SUN_COLOR * (scatter/6)*mist*saturate((dist-4)/28)*(0.026+0.09*forward*forward);
+        }
+    }
 
     return float4(lit, color.a);
 }
@@ -779,10 +841,11 @@ void Renderer::clear(float r, float g, float b, float a) {
 
 void Renderer::updateConstantBuffer(const XMMATRIX& view, const XMMATRIX& projection,
                                     const XMMATRIX& lightViewProjection, const XMVECTOR& sunDirection,
-                                    const CeilingLights& lights) {
+                                    const CeilingLights& lights, XMFLOAT4 weather) {
     ConstantBuffer cb = {XMMatrixTranspose(view), XMMatrixTranspose(projection), XMMatrixTranspose(lightViewProjection)};
     XMStoreFloat4(&cb.sunDirection, sunDirection);
     cb.lights = lights;
+    cb.weather = weather;
     updateDynamicBuffer(viewBuffers[WorldView].Get(), &cb, sizeof(cb));
 }
 
@@ -1219,9 +1282,8 @@ void Renderer::drawIndexed(const Mesh& mesh, const XMMATRIX& model, ID3D12Resour
     recordDraw(mesh, WorldView, &model, posedVertices);
 }
 
-void Renderer::drawIndexedWeapon(const Mesh& mesh) {
-    const auto identity = XMMatrixIdentity();
-    recordDraw(mesh, WeaponView, &identity);
+void Renderer::drawIndexedWeapon(const Mesh& mesh, const XMMATRIX& model) {
+    recordDraw(mesh, WeaponView, &model);
 }
 
 void Renderer::drawIndexedHud(const Mesh& mesh) {

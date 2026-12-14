@@ -97,7 +97,14 @@ void Game::createTerrain() {
 
     Texture earth = GameTextures::generateGrass(256);
     auto maps = GameTextures::surfaceMaps(GameTextures::Surface::Earth, earth);
-    meshes.push_back(createMesh(renderer, verts, idx, earth, Renderer::MipMode::Color, &maps));
+    auto upload = [&](const Texture& t) {
+        return renderer.createTexture(t.data.data(), t.width, t.height);
+    };
+    Mesh terrain = createGeometry(renderer, verts, idx);
+    terrain.material = renderer.createMaterial({upload(earth), upload(maps.normal),
+                                                upload(maps.orm), upload(GameTextures::trailMask())});
+    terrain.material.surface.w = -1; // Terrain uses the occlusion slot as a blend mask.
+    meshes.push_back(std::move(terrain));
 
     // Low, partly buried stones beside the trail. Keep these decorative clumps
     // out of the walking corridor and batch them into one static shadow caster.
@@ -108,6 +115,7 @@ void Game::createTerrain() {
         const float side = (i%2) ? -1.f : 1.f;
         const float cx = side*(3.25f + 2.8f*TextureGen::hash2(i,1));
         const float cz = 2 + 19*TextureGen::hash2(i,2);
+        if (GameTextures::trailAt(cx,cz).footpath > 0) continue;
         const float cy = heightmap.heightAt(cx,cz) - 0.06f;
         const float radius = 0.24f + 0.62f*TextureGen::hash2(i,3);
         const uint32_t base = uint32_t(verts.size());
@@ -169,7 +177,8 @@ void Game::createGrass() {
             const float z = (j + cellRand(i, j, 1)) * grassSpacing;
             if (fabsf(x) > limit || fabsf(z) > limit) continue;
             if (fabsf(x) < 21.0f && z > 25.0f && z < 67.0f) continue;
-            if (fabsf(x) < 2.5f && z > -6.0f && z < 26.0f) continue;
+            auto trail = GameTextures::trailAt(x,z);
+            if (trail.road > 0.26f || trail.footpath > 0.35f) continue;
             if (x > -27.0f && x < -19.0f && z > 44.0f && z < 48.0f) continue;
             const float scale = 0.72f + cellRand(i, j, 2) * 0.55f;
             const float yaw = cellRand(i, j, 3) * XM_2PI;
@@ -327,7 +336,11 @@ void Game::createTrees() {
     auto random = [&]() { return static_cast<float>(seed() >> 8) / 16777216.0f; };
     auto place = [&](Plant kind, float x, float z, float scale, float yaw = -1.0f) {
         if (yaw < 0) yaw = random() * XM_2PI;
-        if (vegetation[kind].empty()) return;
+        auto trail = GameTextures::trailAt(x,z);
+        if (vegetation[kind].empty() || trail.footpath > 0 || trail.road > 0) return;
+        // Keep the taller emergent crowns clear of the lab's sun corridor.
+        if (kind == Ceiba && (fabsf(x)>32 || z<20) && TextureGen::hash2(int(x),int(z))>0.72f)
+            scale*=1.28f;
         const float y = heightmap.heightAt(x, z);
         const XMMATRIX model = XMMatrixScaling(scale, scale, scale) *
             XMMatrixRotationY(yaw) * XMMatrixTranslation(x, y, z);
@@ -396,6 +409,7 @@ void Game::createSky() {
         7,6,2, 7,2,3, 5,4,0, 5,0,1, 6,5,1, 6,1,2,
         4,7,3, 4,3,0, 4,5,6, 4,6,7, 0,1,2, 0,2,3
     }, GameTextures::generateCloudNoise(512));
+    renderer.setCloudMap(skyMesh.material.maps.baseColor.Get());
 }
 
 void Game::createWeapon() {
